@@ -335,10 +335,9 @@ fn applyOneOp(
             if (options.undo) |recorder| {
                 var it = props.object.iterator();
                 while (it.next()) |entry| {
-                    if (try scene_undo.readNodePropertyRaw(allocator, doc, path, entry.key_ptr.*)) |old_value| {
-                        defer allocator.free(old_value);
-                        try scene_undo.recordNodeSetUndo(recorder, path, entry.key_ptr.*, old_value);
-                    }
+                    const old_value = try scene_undo.readNodePropertyRaw(allocator, doc, path, entry.key_ptr.*);
+                    defer if (old_value) |text| allocator.free(text);
+                    try scene_undo.recordNodeSetUndo(recorder, path, entry.key_ptr.*, old_value);
                 }
             }
             try applyNodeProperties(allocator, doc, path, props, options);
@@ -346,6 +345,18 @@ fn applyOneOp(
             return allocator.print("set {d} {s} on {s}", .{ count, if (count == 1) "property" else "properties", path });
         }
         const property = try requiredString(op_value.object, "property");
+        // A null value takes the line out, which is how a property goes
+        // back to its default: the file stores only what differs from it.
+        if (op_value.object.get("value")) |raw| if (raw == .null) {
+            const old_value = try scene_undo.readNodePropertyRaw(allocator, doc, path, property);
+            defer if (old_value) |text| allocator.free(text);
+            const removed = try scene_edit.removeNodeProperty(allocator, doc, path, property);
+            if (removed) if (options.undo) |recorder| try scene_undo.recordNodeSetUndo(recorder, path, property, old_value);
+            return if (removed)
+                allocator.print("removed {s} from {s}", .{ property, path })
+            else
+                allocator.print("{s} had no {s} line to remove", .{ path, property });
+        };
         const class_name = nodeClass(allocator, doc, path);
         const value = if (op_value.object.get("value")) |raw| switch (raw) {
             .integer, .float => try numberTextFor(allocator, class_name, scriptNumberKindAt(options, doc, path, property), property, raw),
@@ -353,10 +364,9 @@ fn applyOneOp(
         } else try requiredPropertyValue(allocator, class_name, op_value.object, "value");
         defer allocator.free(value);
         if (options.undo) |recorder| {
-            if (try scene_undo.readNodePropertyRaw(allocator, doc, path, property)) |old_value| {
-                defer allocator.free(old_value);
-                try scene_undo.recordNodeSetUndo(recorder, path, property, old_value);
-            }
+            const old_value = try scene_undo.readNodePropertyRaw(allocator, doc, path, property);
+            defer if (old_value) |text| allocator.free(text);
+            try scene_undo.recordNodeSetUndo(recorder, path, property, old_value);
         }
         try scene_edit.setNodeProperty(allocator, doc, path, property, value);
         return allocator.print("set {s} on {s}", .{ property, path });
@@ -651,6 +661,10 @@ fn applyNodeProperties(
     const class_name = nodeClass(allocator, doc, node_path);
     var it = props_value.object.iterator();
     while (it.next()) |entry| {
+        if (entry.value_ptr.* == .null) {
+            _ = try scene_edit.removeNodeProperty(allocator, doc, node_path, entry.key_ptr.*);
+            continue;
+        }
         const value_text = switch (entry.value_ptr.*) {
             .integer, .float => try numberTextFor(allocator, class_name, scriptNumberKindAt(options, doc, node_path, entry.key_ptr.*), entry.key_ptr.*, entry.value_ptr.*),
             else => try jsonValueToPropertyText(allocator, class_name, entry.key_ptr.*, entry.value_ptr.*),

@@ -161,6 +161,17 @@ pub fn setNodeProperty(
     try document.setSectionProperty(doc, allocator, section_index, property_name, property_value);
 }
 
+/// Drop a property line from a node. False when it had none.
+pub fn removeNodeProperty(
+    allocator: std.mem.Allocator,
+    doc: *document.Document,
+    node_path: []const u8,
+    property_name: []const u8,
+) Error!bool {
+    const section_index = try findNodeSectionIndex(allocator, doc, node_path);
+    return try document.removeSectionProperty(doc, allocator, section_index, property_name);
+}
+
 pub fn removeNode(
     allocator: std.mem.Allocator,
     doc: *document.Document,

@@ -188,7 +188,7 @@ _godot_cli_options() {
             echo "--project-root"
             ;;
         'scene set-property')
-            echo "--property --value --properties --raw-value --node --node-name --section-id --section-line --section --project-root --resource-path --no-prepare-save --output --dry-run --snapshot --id-session --no-id-session --godot-save-format --normalize-properties"
+            echo "--property --value --properties --remove --raw-value --node --node-name --section-id --section-line --section --project-root --resource-path --no-prepare-save --output --dry-run --snapshot --id-session --no-id-session --godot-save-format --normalize-properties"
             ;;
         'scene normalize')
             echo "--project-root --resource-path --no-prepare-save --output --dry-run --snapshot --id-session --no-id-session --godot-save-format --normalize-properties"
@@ -227,7 +227,7 @@ _godot_cli_options() {
             echo "--project-root"
             ;;
         'resource set-property')
-            echo "--property --value --raw-value --section-line --section --project-root --resource-path --no-prepare-save --output --dry-run --snapshot --id-session --no-id-session --godot-save-format --normalize-properties"
+            echo "--property --value --remove --raw-value --section-line --section --project-root --resource-path --no-prepare-save --output --dry-run --snapshot --id-session --no-id-session --godot-save-format --normalize-properties"
             ;;
         'resource normalize')
             echo "--project-root --resource-path --no-prepare-save --output --dry-run --snapshot --id-session --no-id-session --godot-save-format --normalize-properties"

@@ -92,6 +92,15 @@ pub const Tag = struct {
         try self.insertField(allocator, "unique_id", .{ .integer = value }, &.{ "node_paths", "groups", "instance_placeholder", "instance" });
     }
 
+    /// Set a node's `node_paths` where Godot writes it: after `unique_id`,
+    /// before `groups` and the instance fields.
+    pub fn setNodePathsField(self: *Tag, allocator: std.mem.Allocator, raw: []const u8) !void {
+        if (self.fields.contains("node_paths")) return self.setRawField(allocator, "node_paths", raw);
+        const value_copy = try allocator.dupe(u8, raw);
+        errdefer allocator.free(value_copy);
+        try self.insertField(allocator, "node_paths", .{ .raw = value_copy }, &.{ "groups", "instance_placeholder", "instance" });
+    }
+
     /// Add a field that is not present yet, ahead of the first of `later`
     /// that is, or last when none is. Takes ownership of `value` on success.
     fn insertField(self: *Tag, allocator: std.mem.Allocator, key: []const u8, value: Value, later: []const []const u8) !void {

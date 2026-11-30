@@ -10,6 +10,7 @@ const class_info = @import("class_info.zig");
 const gdscript_scan = @import("gdscript_scan.zig");
 const edit_distance = @import("edit_distance.zig");
 const lex = @import("variant/lex.zig");
+const node_refs = @import("node_refs.zig");
 const node_section_order = @import("node_section_order.zig");
 const scene_connections = @import("scene_connections.zig");
 const resource_uid_lookup = @import("resource_uid_lookup.zig");
@@ -628,6 +629,13 @@ pub fn validateDocument(
         for (try unknownThemeOverrides(scratch.allocator(), doc, ctx)) |note| {
             try report.add(allocator, .warning, "unknown_theme_override", note.message, note.line);
         }
+        // A node-typed export set to a NodePath the header does not list:
+        // Godot leaves the variable null and says nothing.
+        for (try node_refs.unlisted(scratch.allocator(), doc, .{ .project_root = ctx.project_root, .io = ctx.io })) |item| {
+            const msg = try std.fmt.allocPrint(allocator, "{s} on node {s} is set to a NodePath, which is declared as {s}, a node reference, but the node's header does not list it in node_paths, so Godot leaves it null when the scene loads and logs nothing. Any godot-cli write to this scene adds the entry (scene normalize does only that)", .{ item.property, item.node, item.declared });
+            defer allocator.free(msg);
+            try report.add(allocator, .err, "node_reference_unlisted", msg, item.line);
+        }
     }
     return report;
 }
@@ -801,7 +809,7 @@ fn scriptRefOf(allocator: std.mem.Allocator, doc: *const document.Document, sect
     return .{ .script = .{ .path = path } };
 }
 
-fn propertyValueOf(section: *const document.Section, name: []const u8) ?[]const u8 {
+pub fn propertyValueOf(section: *const document.Section, name: []const u8) ?[]const u8 {
     for (section.properties.items) |line| {
         const equals = std.mem.indexOfScalar(u8, line.raw, '=') orelse continue;
         if (!std.mem.eql(u8, std.mem.trim(u8, line.raw[0..equals], " \t"), name)) continue;
@@ -1113,7 +1121,7 @@ fn containsName(names: []const []const u8, name: []const u8) bool {
 
 /// The `path` of the ext_resource a value such as `ExtResource("1_abc")`
 /// names.
-fn extPathOf(doc: *const document.Document, ref: []const u8) ?[]const u8 {
+pub fn extPathOf(doc: *const document.Document, ref: []const u8) ?[]const u8 {
     const open_quote = std.mem.indexOfScalar(u8, ref, '"') orelse return null;
     const rest = ref[open_quote + 1 ..];
     const close_quote = std.mem.indexOfScalar(u8, rest, '"') orelse return null;
@@ -1181,7 +1189,7 @@ fn scriptChainFind(allocator: std.mem.Allocator, ctx: ValidateContext, start: []
 
 /// The script that declares `class_name <name>`, searched for under the
 /// project root (not .godot/). Null when none or more than one does.
-fn findClassNameScript(allocator: std.mem.Allocator, io: std.Io, root: []const u8, name: []const u8) ?[]const u8 {
+pub fn findClassNameScript(allocator: std.mem.Allocator, io: std.Io, root: []const u8, name: []const u8) ?[]const u8 {
     var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return null;
     defer dir.close(io);
     var walker = dir.walk(allocator) catch return null;

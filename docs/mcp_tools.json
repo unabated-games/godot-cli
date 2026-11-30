@@ -1,6 +1,6 @@
 {
   "name": "godot-cli",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "description": "Godot .tscn/.tres load, validate, edit, and save tooling for scripts and MCP agents.",
   "binary": "godot-cli",
   "server": {
@@ -655,7 +655,8 @@
         "--output",
         "--resource-path",
         "--no-prepare-save",
-        "--raw-value"
+        "--raw-value",
+        "--remove"
       ],
       "json_request": {
         "argv": [
@@ -1217,7 +1218,8 @@
         "--output",
         "--resource-path",
         "--no-prepare-save",
-        "--raw-value"
+        "--raw-value",
+        "--remove"
       ]
     },
     {

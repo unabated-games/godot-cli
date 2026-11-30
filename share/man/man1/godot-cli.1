@@ -1,4 +1,4 @@
-.TH GODOT\-CLI 1 "2026-11-25" "godot-cli 0.30.0" "godot-cli Manual"
+.TH GODOT\-CLI 1 "2026-11-30" "godot-cli 0.31.0" "godot-cli Manual"
 .SH NAME
 godot\-cli \- Create, edit, and manipulate Godot scenes and resource files
 .SH SYNOPSIS
@@ -1491,6 +1491,12 @@ text and carries its own quotes ("text": "\e"Score\e""), and
 a constructor is its text with no extra quotes ("position":
 "Vector2(3, 0)", "mesh": "ExtResource(\e"2_rock\e")")
 .TP
+\fB\-\-remove\fR \fIvalue\fR
+Property name whose line to take out, which puts the property
+back at its default; repeat for several. A null in \-\-properties
+does the same. Removing a line that is not there is not an
+error: the name comes back under not_present
+.TP
 \fB\-\-raw\-value\fR
 Write value verbatim without Variant normalization
 .TP
@@ -2027,6 +2033,11 @@ Property name to set
 .TP
 \fB\-\-value\fR \fIvalue\fR
 Property value (normalized unless \-\-raw\-value)
+.TP
+\fB\-\-remove\fR \fIvalue\fR
+Property name whose line to take out, which puts the property
+back at its default; repeat for several. Removing a line that
+is not there is not an error: the name comes back under not_present
 .TP
 \fB\-\-raw\-value\fR
 Write value verbatim without Variant normalization

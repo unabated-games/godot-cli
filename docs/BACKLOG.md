@@ -20,6 +20,18 @@ Trial 50's other three asks shipped in 0.30.0, and trial 51 confirmed them.
 - **A stale `source_file` in a `.import` file is not reported** (S). Import
   rewrites it, so it matters only to a project run with `--no-import`.
 
+Three more from trial 52 (2026-11-28), which wired a script's node references
+into a scene and took two property lines out, with no hand edit and no
+workaround:
+
+- **Only the last `--frame-at` frame comes back as an image over MCP** (S).
+  The others are paths, so a before and after pair takes a second read.
+- **No way to assert a node's property during a run** (M). "The score text
+  changed" was confirmed by reading two frames. Wanted: something like
+  `--expect /root/Main/Score:text@29="Score: 1"` that fails the run.
+- **`scene validate` does not check where a node reference points** (S): that
+  the path names a node in the scene, and that its class fits the declared type.
+
 Before that, trial 47 (2026-11-15) was the first to start from a project someone
 else built: Godot's own Dodge the Creeps demo, reorganised into folders,
 restyled, its Start button extracted into its own scene and a node renamed,

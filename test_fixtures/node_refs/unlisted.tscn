@@ -1,0 +1,36 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://holder.gd" id="1_holder"]
+[ext_resource type="Script" path="res://Sharp.cs" id="2_sharp"]
+
+[node name="Root" type="Node"]
+
+[node name="Start" type="Button" parent="."]
+
+[node name="Score" type="Label" parent="."]
+
+[node name="Holder" type="Node" parent="."]
+script = ExtResource("1_holder")
+target = NodePath("../Start")
+others = [NodePath("../Start")]
+from_base = NodePath("../Score")
+plain = NodePath("../Start")
+plain_list = [NodePath("../Start")]
+untyped = NodePath("../Start")
+
+[node name="Sharp" type="Node" parent="."]
+script = ExtResource("2_sharp")
+Panel = NodePath("../Start")
+Items = [NodePath("../Start")]
+Plain = NodePath("../Start")
+
+[node name="Stale" type="Node" parent="." node_paths=PackedStringArray("gone", "kept")]
+script = ExtResource("1_holder")
+kept = NodePath("../Start")
+
+[node name="Mover" type="RemoteTransform2D" parent="."]
+remote_path = NodePath("../Start")
+
+[node name="Again" type="Button" parent="."]
+shortcut_context = NodePath("..")
+focus_neighbor_top = NodePath("../Start")

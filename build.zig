@@ -17,11 +17,11 @@ pub fn build(b: *std.Build) void {
     // set a preferred release mode, allowing the user to decide how to optimize.
     const optimize = b.standardOptimizeOption(.{});
 
-    const version_string = b.option([]const u8, "version-string", "Version string embedded in the CLI") orelse "0.30.0";
+    const version_string = b.option([]const u8, "version-string", "Version string embedded in the CLI") orelse "0.31.0";
     // Release date of `version_string`, shown in the man page header. Bumped
     // with the version at release time (see RELEASING.md) rather than read
     // from the clock, so the generated docs stay byte-stable.
-    const version_date = b.option([]const u8, "version-date", "Release date (YYYY-MM-DD) of the embedded version") orelse "2026-11-25";
+    const version_date = b.option([]const u8, "version-date", "Release date (YYYY-MM-DD) of the embedded version") orelse "2026-11-30";
 
     const version_options = b.addOptions();
     version_options.addOption([]const u8, "version", version_string);
@@ -258,6 +258,27 @@ pub fn build(b: *std.Build) void {
     validate_batch_smoke.setCwd(b.path("."));
     validate_batch_smoke.step.dependOn(b.getInstallStep());
     test_step.dependOn(&validate_batch_smoke.step);
+
+    // A node reference set through the CLI has to reach the header, and a
+    // line taken out has to leave it.
+    const node_refs_smoke = b.addSystemCommand(&.{
+        "bash", "-ec",
+        \\dir=$(mktemp -d /tmp/godot_cli_node_refs_XXXXXX) &&
+        \\trap 'rm -rf "$dir"' EXIT &&
+        \\cp test_fixtures/node_refs/project.godot test_fixtures/node_refs/*.gd test_fixtures/node_refs/*.cs "$dir"/ &&
+        \\cp test_fixtures/node_refs/listed.tscn "$dir/s.tscn" &&
+        \\cd "$dir" && cli="$OLDPWD/zig-out/bin/godot-cli" &&
+        \\"$cli" scene set-property s.tscn --node /root/Root/Holder --remove target --project-root . --json | grep -q '"removed":\["target"\]' &&
+        \\grep -q 'node_paths=PackedStringArray("others", "from_base")' s.tscn &&
+        \\"$cli" scene apply s.tscn --project-root . --patch-json '{"ops":[{"op":"node_set","path":"/root/Root/Holder","property":"target","value":"NodePath(\"../Start\")"},{"op":"node_set","path":"/root/Root/Holder","property":"others","value":null}]}' --json | grep -q 'listed target in node_paths' &&
+        \\grep -q 'node_paths=PackedStringArray("from_base", "target")' s.tscn &&
+        \\cp "$OLDPWD/test_fixtures/node_refs/unlisted.tscn" u.tscn &&
+        \\out=$("$cli" scene validate u.tscn --project-root . --json) || true
+        \\test "$(echo "$out" | grep -o '"kind":"node_reference_unlisted"' | wc -l | tr -d ' ')" = 6
+    });
+    node_refs_smoke.setCwd(b.path("."));
+    node_refs_smoke.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&node_refs_smoke.step);
 
     const node_list_smoke = b.addSystemCommand(&.{
         "bash", "-ec",

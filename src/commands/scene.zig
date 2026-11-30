@@ -10,6 +10,7 @@ const uid_cache = @import("../godot/uid_cache.zig");
 const class_info = @import("../godot/class_info.zig");
 const text_format = @import("../godot/text_format/root.zig");
 const write_notes = @import("../godot/write_notes.zig");
+const node_refs = @import("../godot/node_refs.zig");
 const id_validate = @import("../godot/id_validate.zig");
 const id_session = @import("../godot/id_session.zig");
 const project_config = @import("../godot/project_config.zig");
@@ -269,8 +270,13 @@ fn prepareSaveOptions(cli: *const app_mod.App, inv: *const spec.Invocation, outp
 /// The same for a connection the write adds whose receiver has no method by
 /// that name (trial 41 connected `_on_sitt` in a dry run unwarned), when
 /// --project-root lets the scripts be read.
-fn noteWriteIssues(cli: *const app_mod.App, inv: *const spec.Invocation, output_path: []const u8, doc: *const text_format.document.Document) !void {
+fn noteWriteIssues(cli: *const app_mod.App, inv: *const spec.Invocation, output_path: []const u8, doc: *text_format.document.Document) !void {
     const ctx: id_validate.ValidateContext = .{ .project_root = projectRootFrom(inv), .io = cli.io };
+    // A node reference only loads when the node's header lists it, and
+    // nothing a caller sets can put it there, so every write does.
+    for (try node_refs.sync(cli.allocator, cli.allocator, doc, .{ .project_root = ctx.project_root, .io = cli.io })) |item| {
+        try write_notes.add(cli.allocator, try cli.allocator.print("listed {s} in node_paths on node {s}: it is declared as {s}, and Godot resolves a NodePath to a node only for properties the header lists", .{ item.property, item.node, item.declared }));
+    }
     const after = try std.mem.concat(cli.allocator, id_validate.WriteNote, &.{
         try id_validate.unstoredPlacements(cli.allocator, doc),
         try id_validate.unknownConnectionMethods(cli.allocator, doc, ctx),
@@ -477,9 +483,11 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
     // --property/--value, or a --properties object, the way `node add` takes
     // them; one property at a time was the asymmetry agents kept tripping on.
     // Collected again once the section, and so its class, is known.
-    const given = try collectPropertyPairs(cli, inv, null);
-    if (given.len == 0) {
-        error_details.record(.{ .field = "property", .hint = "give --property with --value, or --properties with a JSON object" });
+    var removals: std.ArrayList([]const u8) = .empty;
+    const given = try collectPropertyPairsAnd(cli, inv, null, &removals);
+    const remove_names = try inv.getOptionAll(cli.allocator, "remove");
+    if (given.len == 0 and removals.items.len == 0 and remove_names.len == 0) {
+        error_details.record(.{ .field = "property", .hint = "give --property with --value, --properties with a JSON object, or --remove with a property name" });
         return error.Usage;
     }
 
@@ -519,7 +527,16 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
         return error.Usage;
     };
 
-    const pairs = try collectPropertyPairs(cli, inv, doc.sections.items[section_index].header.getString("type"));
+    removals.clearRetainingCapacity();
+    const pairs = try collectPropertyPairsAnd(cli, inv, doc.sections.items[section_index].header.getString("type"), &removals);
+    try removals.appendSlice(cli.allocator, remove_names);
+    for (removals.items) |name| {
+        for (pairs) |pair| {
+            if (!std.mem.eql(u8, pair.name, name)) continue;
+            error_details.record(.{ .field = name, .hint = "this property is both set and removed in one call; give one or the other" });
+            return error.Usage;
+        }
+    }
 
     // A section header's attributes are not properties: writing `path` as a
     // body line on an ext_resource leaves the header untouched, so Godot
@@ -549,6 +566,21 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
         if (index == 0) first_written = written_value else cli.allocator.free(written_value);
     }
 
+    // Taking a line out puts the property back at its default: the file
+    // stores only what differs from it. There was no way to do this, so a
+    // line set by mistake could only be edited out of the file by hand.
+    var removed = std.json.Array.init(cli.allocator);
+    var absent = std.json.Array.init(cli.allocator);
+    for (removals.items) |name| {
+        if (doc.sections.items[section_index].header.getString(name) != null) {
+            const hint = headerAttributeHint(doc.sections.items[section_index].header.name, name);
+            error_details.record(.{ .field = name, .hint = hint });
+            return error.HeaderAttribute;
+        }
+        const took = try text_format.document.removeSectionProperty(&doc, cli.allocator, section_index, name);
+        try (if (took) &removed else &absent).append(.{ .string = name });
+    }
+
     const output_path = inv.getOption("output") orelse input_path;
     if (!inv.flag("dry-run")) {
         try writeWithPrepare(cli, inv, output_path, &doc);
@@ -557,23 +589,40 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
     }
 
     const section = doc.sections.items[section_index];
-    const summary = if (pairs.len == 1)
-        try cli.allocator.print(
-            "updated {s} property {s} on section line {d}",
-            .{ kind, pairs[0].name, section.line },
-        )
+    const set_text = if (pairs.len == 1)
+        try cli.allocator.print("updated {s} property {s}", .{ kind, pairs[0].name })
+    else if (pairs.len > 1)
+        try cli.allocator.print("updated {d} {s} properties", .{ pairs.len, kind })
     else
-        try cli.allocator.print(
-            "updated {d} {s} properties on section line {d}",
-            .{ pairs.len, kind, section.line },
-        );
+        "";
+    const removed_text = if (removed.items.len == 1)
+        try cli.allocator.print("removed {s}", .{removed.items[0].string})
+    else if (removed.items.len > 1)
+        try cli.allocator.print("removed {d} properties", .{removed.items.len})
+    else if (absent.items.len > 0)
+        "found no such line to remove"
+    else
+        "";
+    const summary = try cli.allocator.print("{s}{s}{s} on section line {d}", .{
+        set_text,
+        if (set_text.len > 0 and removed_text.len > 0) ", " else "",
+        removed_text,
+        section.line,
+    });
 
     var data: std.json.ObjectMap = .{};
     try data.put(cli.allocator, "path", .{ .string = output_path });
-    try data.put(cli.allocator, "property", .{ .string = pairs[0].name });
-    try data.put(cli.allocator, "value", .{ .string = pairs[0].value });
-    try data.put(cli.allocator, "written", .{ .string = first_written });
+    if (pairs.len > 0) {
+        try data.put(cli.allocator, "property", .{ .string = pairs[0].name });
+        try data.put(cli.allocator, "value", .{ .string = pairs[0].value });
+        try data.put(cli.allocator, "written", .{ .string = first_written });
+    }
     try data.put(cli.allocator, "property_count", .{ .integer = @intCast(pairs.len) });
+    if (removals.items.len > 0) {
+        try data.put(cli.allocator, "removed", .{ .array = removed });
+        // Named for removal, but the section had no such line.
+        if (absent.items.len > 0) try data.put(cli.allocator, "not_present", .{ .array = absent });
+    }
     try data.put(cli.allocator, "section_line", .{ .integer = @intCast(section.line) });
     try data.put(cli.allocator, "dry_run", .{ .bool = inv.flag("dry-run") });
     try data.put(cli.allocator, "summary", .{ .string = summary });
@@ -2150,6 +2199,12 @@ const PropertyPair = struct { name: []const u8, value: []const u8 };
 /// `class_name` is the class the properties go on, when the caller knows it,
 /// so a JSON number is written the way Godot writes that property.
 fn collectPropertyPairs(cli: *const app_mod.App, inv: *const spec.Invocation, class_name: ?[]const u8) ![]PropertyPair {
+    return collectPropertyPairsAnd(cli, inv, class_name, null);
+}
+
+/// collectPropertyPairs for a command that can also take lines out: a JSON
+/// null in --properties names a property to remove, collected in `removals`.
+fn collectPropertyPairsAnd(cli: *const app_mod.App, inv: *const spec.Invocation, class_name: ?[]const u8, removals: ?*std.ArrayList([]const u8)) ![]PropertyPair {
     var out: std.ArrayList(PropertyPair) = .empty;
     errdefer out.deinit(cli.allocator);
 
@@ -2179,6 +2234,13 @@ fn collectPropertyPairs(cli: *const app_mod.App, inv: *const spec.Invocation, cl
                 .integer, .float => (try scene_patch.numberText(cli.allocator, class_name, entry.key_ptr.*, entry.value_ptr.*)).?,
                 .number_string => |s| s,
                 .bool => |b| if (b) "true" else "false",
+                .null => if (removals) |list| {
+                    try list.append(cli.allocator, entry.key_ptr.*);
+                    continue;
+                } else {
+                    error_details.record(.{ .field = entry.key_ptr.*, .hint = "null removes a property line, which only set-property and a node_set patch op do; leave the property out to keep its default" });
+                    return error.InvalidPropertyValue;
+                },
                 else => {
                     error_details.record(.{ .field = entry.key_ptr.*, .hint = "a property value is a string of Variant text (strings carry their own quotes), a number, or a boolean" });
                     return error.InvalidPropertyValue;
@@ -2911,6 +2973,7 @@ pub fn sceneCommands() spec.CommandSpec {
         .{ .long = "property", .kind = .string, .description = "Property name to set; repeat with --value for several", .repeatable = true },
         .{ .long = "value", .kind = .string, .description = "Property value (normalized unless --raw-value), one per --property", .repeatable = true },
         .{ .long = "properties", .kind = .string, .description = "JSON object of property name to value, instead of or as well as --property/--value; where both set one property, this object wins. Numbers and booleans are JSON; a string is Variant text and carries its own quotes (\"text\": \"\\\"Score\\\"\"), and a constructor is its text with no extra quotes (\"position\": \"Vector2(3, 0)\", \"mesh\": \"ExtResource(\\\"2_rock\\\")\")" },
+        .{ .long = "remove", .kind = .string, .description = "Property name whose line to take out, which puts the property back at its default; repeat for several. A null in --properties does the same. Removing a line that is not there is not an error: the name comes back under not_present", .repeatable = true },
         .{ .long = "raw-value", .kind = .flag, .description = "Write value verbatim without Variant normalization" },
         .{ .long = "node", .kind = .string, .description = "Target node by viewport path (e.g. /root/Main/Player)" },
         .{ .long = "node-name", .kind = .string, .description = "Target node section by name attribute" },
@@ -3444,6 +3507,7 @@ pub fn resourceCommands() spec.CommandSpec {
     const set_property_options = [_]spec.OptionSpec{
         .{ .long = "property", .kind = .string, .description = "Property name to set" },
         .{ .long = "value", .kind = .string, .description = "Property value (normalized unless --raw-value)" },
+        .{ .long = "remove", .kind = .string, .description = "Property name whose line to take out, which puts the property back at its default; repeat for several. Removing a line that is not there is not an error: the name comes back under not_present", .repeatable = true },
         .{ .long = "raw-value", .kind = .flag, .description = "Write value verbatim without Variant normalization" },
         .{ .long = "section-line", .kind = .integer, .description = "Target section by header line number" },
         .{ .long = "section", .kind = .string, .description = "Target section by tag name (default: resource)" },

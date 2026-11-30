@@ -1408,6 +1408,7 @@ godot-cli scene set-property [options] <file>
 | `--property` | `<value>` | Property name to set; repeat with --value for several | — |
 | `--value` | `<value>` | Property value (normalized unless --raw-value), one per --property | — |
 | `--properties` | `<value>` | JSON object of property name to value, instead of or as well as --property/--value; where both set one property, this object wins. Numbers and booleans are JSON; a string is Variant text and carries its own quotes ("text": "\"Score\""), and a constructor is its text with no extra quotes ("position": "Vector2(3, 0)", "mesh": "ExtResource(\"2_rock\")") | — |
+| `--remove` | `<value>` | Property name whose line to take out, which puts the property back at its default; repeat for several. A null in --properties does the same. Removing a line that is not there is not an error: the name comes back under not_present | — |
 | `--raw-value` | — | Write value verbatim without Variant normalization | — |
 | `--node` | `<value>` | Target node by viewport path (e.g. /root/Main/Player) | — |
 | `--node-name` | `<value>` | Target node section by name attribute | — |
@@ -1829,6 +1830,7 @@ godot-cli resource set-property [options] <file>
 |--------|-------|-------------|---------|
 | `--property` | `<value>` | Property name to set | — |
 | `--value` | `<value>` | Property value (normalized unless --raw-value) | — |
+| `--remove` | `<value>` | Property name whose line to take out, which puts the property back at its default; repeat for several. Removing a line that is not there is not an error: the name comes back under not_present | — |
 | `--raw-value` | — | Write value verbatim without Variant normalization | — |
 | `--section-line` | `<n>` | Target section by header line number | — |
 | `--section` | `<value>` | Target section by tag name (default: resource) | — |

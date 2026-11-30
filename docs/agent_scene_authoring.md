@@ -657,6 +657,10 @@ Every `properties` value, `node_set` value, and `instance_override` value is God
 
 Place a 3D node with `transform`: `"transform": "Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0, 0)"` puts it at (6, 0, 0). The first nine numbers are the basis row by row, so the first three are its first row, and the last three are the position; that is the order Godot writes (`m3.rows[i][j]` in `variant_parser.cpp`), and it matters as soon as the node is rotated. The `camera_3d` and `place_3d` recipes work the matrix out for you: give `position` and `look_at` as points (`[x, y, z]` or `"Vector3(x, y, z)"`), and the node's -Z faces the point, as `Node3D.look_at` turns it. A 3D node never saves `position`, `rotation` or `scale`: Godot loads them, then writes `transform` in their place on its next save, so `scene validate` warns `property_not_stored` for them. A `Node2D` is the other way round: it stores `position`, `rotation` and `scale`, and no `transform`.
 
+A node reference, an export typed as a node such as `@export var target: Button` or `[Export] public Button Target`, is set as a NodePath relative to the node that holds it: `"target": "NodePath(\"../HUD/Start\")"`, and `"[NodePath(\"../A\"), NodePath(\"../B\")]"` for an array of them. Godot resolves it to the node only when the node's header lists the property in `node_paths`. With a project root every write adds that entry from what the script declares and reports it in a note; without one nothing can read the script, the entry is not written, and the variable is null at run time. `scene validate` reports a reference the header does not list as `node_reference_unlisted`.
+
+To take a property line out, which puts the property back at its default, give `null`: `{ "op": "node_set", "path": "/root/Main/HUD", "property": "target", "value": null }`, or a `null` inside a `properties` object. On the command line, `scene set-property main.tscn --node /root/Main/HUD --remove target`.
+
 A missing required field fails the same way with `"kind": "missing_field"` and the op and field in `details`. The CLI commands (`set-property`, `node add --property`, `sub add --property`) apply the same check unless `--raw-value` is passed.
 
 ### Patch op reference
@@ -667,7 +671,7 @@ A missing required field fails the same way with `"kind": "missing_field"` and t
 | `node_remove` | `path` | Optional `recursive`: true |
 | `node_rename` | `path`, `name` | |
 | `node_reparent` | `path`, `parent` | Viewport path for new parent. Optional `index` places it among the new parent's children as `move_child` counts (0 first, -1 last); the same parent with an `index` reorders it |
-| `node_set` | `path`, `property`, `value` | Or one `properties` object instead of the pair, as `node_add` takes |
+| `node_set` | `path`, `property`, `value` | Or one `properties` object instead of the pair, as `node_add` takes. A `null` value removes the line |
 | `ext_add` | `type`, `path` | Optional `id_hint` → id `{Type}_{hint}` (e.g. `Texture2D_icon`) |
 | `ext_remove` | `id` | Fails if resource is referenced |
 | `sub_add` | `type` | Optional `id_hint` → id `{Type}_{hint}`; optional `properties` |

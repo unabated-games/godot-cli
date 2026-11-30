@@ -128,6 +128,25 @@ pub fn setSectionProperty(
     try section.properties.append(allocator, .{ .line = 0, .raw = new_line });
 }
 
+/// Drop a property line, which leaves the property at its default the way
+/// the editor's revert arrow does. False when the section has no such line.
+pub fn removeSectionProperty(
+    doc: *Document,
+    allocator: std.mem.Allocator,
+    section_index: usize,
+    property_name: []const u8,
+) EditError!bool {
+    if (section_index >= doc.sections.items.len) return error.SectionNotFound;
+    const section = &doc.sections.items[section_index];
+    for (section.properties.items, 0..) |prop, prop_index| {
+        if (!propertyNameEquals(prop.raw, property_name)) continue;
+        allocator.free(prop.raw);
+        _ = section.properties.orderedRemove(prop_index);
+        return true;
+    }
+    return false;
+}
+
 fn propertyNameEquals(raw: []const u8, property_name: []const u8) bool {
     const sep = std.mem.indexOf(u8, raw, " = ") orelse return false;
     return std.mem.eql(u8, raw[0..sep], property_name);

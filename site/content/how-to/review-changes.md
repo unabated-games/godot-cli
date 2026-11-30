@@ -28,6 +28,7 @@ Validation exits 1 when it finds an error, and returns every issue with a line n
 | `unknown_signal` | error | A connection names a signal the emitting class does not have, and its script does not declare, nor any script it extends |
 | `unknown_method` | warning | A connection calls a method the receiving node does not have: not in its script, nor in what the script extends, nor in its class. Godot logs "Method not found" each time the signal fires |
 | `unknown_property` | warning | A property neither the node's class nor its script declares. With `--project-root` the script, the scripts it extends and an instanced scene's root are read too. Godot sets nothing, logs nothing, and the editor's next save drops the line |
+| `node_reference_unlisted` | error | A script export typed as a node is set to a NodePath, but the node's header does not list it in `node_paths`. Godot leaves the variable null and logs nothing. Needs `--project-root`; any write to the scene adds the entry |
 | `unknown_theme_override` | warning | A theme override the node's class has no theme item for, such as `theme_override_colors/font_colour`, or one whose value is the wrong type. Nothing draws with it, and the editor's next save drops it |
 | `connection_node_missing` | error | A connection names a node that is not in the scene |
 | `property_not_stored` | warning | A 3D node placed with `position`, `rotation`, `scale` or the like, which the editor's next save turns into `transform` |

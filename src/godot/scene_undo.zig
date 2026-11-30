@@ -130,14 +130,15 @@ pub fn recordNodeSetUndo(
     recorder: *UndoRecorder,
     path: []const u8,
     property: []const u8,
-    old_value: []const u8,
+    /// Null when the node had no such line: the undo removes it again.
+    old_value: ?[]const u8,
 ) Error!void {
     const a = recorder.allocator();
     var obj: std.json.ObjectMap = .{};
     try obj.put(a, "op", .{ .string = "node_set" });
     try obj.put(a, "path", .{ .string = try a.dupe(u8, path) });
     try obj.put(a, "property", .{ .string = try a.dupe(u8, property) });
-    try obj.put(a, "value", .{ .string = try a.dupe(u8, old_value) });
+    try obj.put(a, "value", if (old_value) |text| .{ .string = try a.dupe(u8, text) } else .null);
     try recorder.prepend(.{ .object = obj });
 }
 

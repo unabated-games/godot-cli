@@ -1,0 +1,16 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://holder.gd" id="1_holder"]
+
+[node name="Root" type="Node"]
+
+[node name="Start" type="Button" parent="."]
+
+[node name="Score" type="Label" parent="."]
+
+[node name="Holder" type="Node" parent="." node_paths=PackedStringArray("target", "others", "from_base")]
+script = ExtResource("1_holder")
+target = NodePath("../Start")
+others = [NodePath("../Start")]
+from_base = NodePath("../Score")
+plain = NodePath("../Start")

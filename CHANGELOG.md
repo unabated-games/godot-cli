@@ -15,6 +15,21 @@ Agent/tooling changes that affect LLM workflows belong here too (docs, skills, i
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-11-30
+
+### Fixed
+
+- **A node reference set through godot-cli stayed null.** A script export typed as a node (`@export var target: Button`, or `[Export] public Button Target` in C#) is stored as a NodePath, and Godot only turns it back into the node when the node's header names the property in `node_paths=PackedStringArray("target")`. Nothing in godot-cli wrote that entry, so the line was there, the scene validated clean, the run logged nothing, and the variable was null. With `--project-root`, every write now reads the node's script, the scripts it extends and an instanced scene's root, lists each such property in the header, and says so in a note. That covers a single node and an `Array` of them, in GDScript and C#, and the engine's own node-typed properties such as `shortcut_context` on a Control. A `NodePath` export, an untyped one and an engine property such as `remote_path` are left as plain paths. The C# reading is by pattern, not a parser, and was not run against a .NET build of Godot. Swept over the demo corpus: no scene of 397 reported, and all 48 references across 19 scenes were found and their headers rebuilt as Godot wrote them once the entries were stripped.
+
+### Added
+
+- **`node_reference_unlisted`: `scene validate` fails a scene with a node reference its header does not list**, with the property, the node and the declared type. Any write to the scene repairs it; `scene normalize` does only that.
+- **A property line can be removed.** `scene set-property` and `resource set-property` take `--remove <name>`, repeatable, and a `null` in `--properties` does the same; in a patch, `node_set` with `"value": null`, or a `null` inside its `properties` object. Removing the line is how a property goes back to its default, and until now the only way was to edit the file by hand. The result lists the names under `removed`, and under `not_present` those that had no line. A removed node reference leaves `node_paths` too.
+
+### Changed
+
+- **An undo patch takes back a property that was not there before.** Undoing a `node_set` that added a line used to leave it; the undo now carries `"value": null`.
+
 ## [0.30.0] — 2026-11-25
 
 ### Added
