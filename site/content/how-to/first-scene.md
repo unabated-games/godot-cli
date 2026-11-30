@@ -34,6 +34,15 @@ godot-cli scene set-property scenes/main.tscn --node-name Player \
 
 Property values go through the Variant parser, so a float lands as `16.0` on a property and as `2` inside `Vector2(2, 1.5)`, which is what the editor writes for each. A property the node's script declares goes by the script's type: with `--project-root`, `12` for `@export var min_speed: float` is written `12.0`, as the editor writes it, which matters over MCP, where a client may send `12.0` as `12`. Pass `--raw-value` when you have already formatted the text yourself.
 
+An export typed as a node, such as `@export var target: Button`, takes a NodePath: `--value 'NodePath("../Button")'`. Godot turns that path back into the node only when the node's header lists the property in `node_paths`, so with `--project-root` godot-cli reads the script, adds the entry, and says so in a note. Without the project root the entry is not written, and the variable is null when the scene runs.
+
+To put a property back to its default, remove its line with `--remove`:
+
+```bash
+godot-cli scene set-property scenes/main.tscn --node-name Player \
+  --remove position --project-root .
+```
+
 `scene node add` also takes `--property` and `--value` directly, repeated as many times as needed, so a Control's full set of anchors goes on in the same command that creates it.
 
 ## Sub-resources
