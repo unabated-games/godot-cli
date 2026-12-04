@@ -17,11 +17,11 @@ pub fn build(b: *std.Build) void {
     // set a preferred release mode, allowing the user to decide how to optimize.
     const optimize = b.standardOptimizeOption(.{});
 
-    const version_string = b.option([]const u8, "version-string", "Version string embedded in the CLI") orelse "0.31.0";
+    const version_string = b.option([]const u8, "version-string", "Version string embedded in the CLI") orelse "0.31.1";
     // Release date of `version_string`, shown in the man page header. Bumped
     // with the version at release time (see RELEASING.md) rather than read
     // from the clock, so the generated docs stay byte-stable.
-    const version_date = b.option([]const u8, "version-date", "Release date (YYYY-MM-DD) of the embedded version") orelse "2026-11-30";
+    const version_date = b.option([]const u8, "version-date", "Release date (YYYY-MM-DD) of the embedded version") orelse "2026-12-04";
 
     const version_options = b.addOptions();
     version_options.addOption([]const u8, "version", version_string);
@@ -279,6 +279,33 @@ pub fn build(b: *std.Build) void {
     node_refs_smoke.setCwd(b.path("."));
     node_refs_smoke.step.dependOn(b.getInstallStep());
     test_step.dependOn(&node_refs_smoke.step);
+
+    // A value set on a node inside an instance has to be written as an
+    // override, which carries no type: with one, Godot adds a second node.
+    const instance_override_smoke = b.addSystemCommand(&.{
+        "bash", "-ec",
+        \\dir=$(mktemp -d /tmp/godot_cli_instance_override_XXXXXX) &&
+        \\trap 'rm -rf "$dir"' EXIT &&
+        \\cp test_fixtures/instance_override/* "$dir"/ &&
+        \\cd "$dir" && cli="$OLDPWD/zig-out/bin/godot-cli" &&
+        \\"$cli" scene apply main.tscn --project-root . --patch-json '{"ops":[{"op":"instance_override","path":"/root/Main/HUD","child":"Bar/Label","type":"Label","property":"text","value":"\"Score\""}]}' --json | grep -q 'overrode text on Bar/Label inside instance' &&
+        \\grep -q '^\[node name="Label" parent="HUD/Bar" parent_id_path=PackedInt32Array(200, 20) index="1" unique_id=22\]$' main.tscn &&
+        \\out=$("$cli" scene set-property main.tscn --node /root/Main/HUD/Slot --property target --value 'NodePath("../Bar/Label")' --project-root . --json) &&
+        \\echo "$out" | grep -q '"instance_override":true' && echo "$out" | grep -q 'listed target in node_paths' &&
+        \\grep -q '^\[node name="Slot" parent="HUD" index="1" unique_id=40 node_paths=PackedStringArray("target")\]$' main.tscn &&
+        \\test "$(tail -n 1 main.tscn)" = '[editable path="HUD"]' && ! grep -q 'type="Label"' main.tscn &&
+        \\out=$("$cli" scene apply main.tscn --project-root . --patch-json '{"ops":[{"op":"node_set","path":"/root/Main/HUD/Bar/Lable","property":"text","value":"\"x\""}]}' --json) || true
+        \\echo "$out" | grep -q '"kind":"child_not_in_instance"' && echo "$out" | grep -q 'Bar/Label' &&
+        \\out=$("$cli" scene validate redeclared.tscn --project-root . --json) || true
+        \\test "$(echo "$out" | grep -o '"kind":"instance_child_redeclared"' | wc -l | tr -d ' ')" = 2 &&
+        \\test "$(echo "$out" | grep -o '"kind":"instance_child_missing"' | wc -l | tr -d ' ')" = 1 &&
+        \\"$cli" scene normalize redeclared.tscn --project-root . --json | grep -q 'rewrote the section for /root/Main/HUD/Bar/Label as an override' &&
+        \\grep -q '^\[node name="Label" parent="HUD/Bar" index="1" unique_id=22\]$' redeclared.tscn &&
+        \\! grep -q 'type="Label"\|type="HBoxContainer"' redeclared.tscn
+    });
+    instance_override_smoke.setCwd(b.path("."));
+    instance_override_smoke.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&instance_override_smoke.step);
 
     const node_list_smoke = b.addSystemCommand(&.{
         "bash", "-ec",

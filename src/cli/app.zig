@@ -301,6 +301,7 @@ pub fn failureFromHandlerError(allocator: std.mem.Allocator, err: anyerror) emit
         .{ .err = "Usage", .kind = "usage", .message = "the options given do not fit together or are incomplete; details name the one at fault" },
         .{ .err = "BinaryResourceUnreadable", .kind = "binary_resource_unreadable", .message = "the binary resource's header could not be read" },
         .{ .err = "DestinationExists", .kind = "destination_exists", .message = "something is already at the destination path; nothing was moved" },
+        .{ .err = "ChildNotInInstance", .kind = "child_not_in_instance", .message = "the instanced scene has no node at that path" },
         .{ .err = "SourceNotFound", .kind = "source_not_found", .message = "nothing at the path to move" },
     };
     for (mapped) |entry| if (std.mem.eql(u8, name, entry.err)) {

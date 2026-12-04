@@ -447,7 +447,13 @@ godot-cli scene instance add scenes/main.tscn \
 godot-cli scene instance add scenes/hud.tscn \
   --parent /root/HUD --name StartButton \
   --catalog-id ui/button --editable --project-root .
+
+# 4. Change a node inside the instance: name it by its full path
+godot-cli scene set-property scenes/hud.tscn \
+  --node /root/HUD/StartButton/Label --property text --value '"Start"' --project-root .
 ```
+
+Step 4 writes an override: a section with the node's own name and its parent's path and no `type`, which is how Godot knows to change the node the instanced scene already has. A section with a `type` is always a new node. With `--project-root` the instanced scene is read, so a path it does not have is refused as `child_not_in_instance` with the paths it does have, and the section carries the place and ids the editor writes. The instance is marked editable if it was not, and the result says so.
 
 After instancing, set exports on the root script via `scene set-property` if `catalog show` lists `@export` fields.
 
@@ -677,7 +683,7 @@ A missing required field fails the same way with `"kind": "missing_field"` and t
 | `sub_add` | `type` | Optional `id_hint` → id `{Type}_{hint}`; optional `properties` |
 | `sub_remove` | `id` | Fails if resource is referenced |
 | `instance_add` | `parent`, `name` | `scene` **or** `catalog_id`; optional `editable` |
-| `instance_override` | `path`, `property`, `value` | Optional `child` + `type` for editable child nodes; optional `editable`: false |
+| `instance_override` | `path`, `property`, `value` | Optional `child`, a path inside the instance such as `Bar/Label`, to override a node in it; `node_set` with the full path does the same. `type` is read past: the instanced scene says what the node is. Optional `editable`: false |
 | `connection_add` | `from`, `signal`, `to`, `method` | Viewport paths; optional `deferred`, `one_shot` (bools), `binds` (array text), `unbinds` (int) |
 | `connection_remove` | `from`, `signal`, `to` | Optional `method`; without it every connection of that signal between the nodes goes |
 
@@ -715,8 +721,8 @@ Built-in templates: `2d/character_body`, `2d/top_down_player`, `2d/camera_rig`, 
 
 | Recipe | Purpose |
 |--------|---------|
-| `instance_override` / `instance_set` | Maps to `instance_override` patch op (`path`, `property`, `value`; optional `child`, `type`, `editable`) |
-| `catalog_button` | `instance_add` from catalog + optional `label` / `label_text` on child `Label` |
+| `instance_override` / `instance_set` | Maps to `instance_override` patch op (`path`, `property`, `value`; optional `child`, `editable`) |
+| `catalog_button` | `instance_add` from catalog + optional `label` / `label_text`, set as `text` on the node `child` names inside it (default `Label`); refused if the component has no such node |
 
 ```json
 {
@@ -804,7 +810,7 @@ Never `mv` a script, scene, or texture by hand; the `res://` paths in every scen
 godot-cli project move --project-root . --from scripts/player.gd --to scripts/hero.gd
 ```
 
-`--dry-run` lists what would change. Nodes inside an instanced scene are not in the parent file: to change one, use the `instance_override` patch op with `child`, which marks the instance editable; `set-property --node` on such a path fails with a hint saying so.
+`--dry-run` lists what would change. Nodes inside an instanced scene are not in the parent file until it overrides them. To change one, name it by its full path: `set-property --node /root/Main/HUD/Bar/Label`, the `node_set` op with that `path`, or `instance_override` with `child`. Each writes the override section the editor writes and marks the instance editable. `--remove` on such a path takes a line out of an override that exists and makes nothing when there is none.
 
 
 ## Common follow-ups

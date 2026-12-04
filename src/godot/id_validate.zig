@@ -11,6 +11,7 @@ const gdscript_scan = @import("gdscript_scan.zig");
 const edit_distance = @import("edit_distance.zig");
 const lex = @import("variant/lex.zig");
 const node_refs = @import("node_refs.zig");
+const instance_tree = @import("instance_tree.zig");
 const node_section_order = @import("node_section_order.zig");
 const scene_connections = @import("scene_connections.zig");
 const resource_uid_lookup = @import("resource_uid_lookup.zig");
@@ -635,6 +636,26 @@ pub fn validateDocument(
             const msg = try std.fmt.allocPrint(allocator, "{s} on node {s} is set to a NodePath, which is declared as {s}, a node reference, but the node's header does not list it in node_paths, so Godot leaves it null when the scene loads and logs nothing. Any godot-cli write to this scene adds the entry (scene normalize does only that)", .{ item.property, item.node, item.declared });
             defer allocator.free(msg);
             try report.add(allocator, .err, "node_reference_unlisted", msg, item.line);
+        }
+    }
+    // Sections aimed at a node inside an instance. One with a type is a new
+    // node to Godot, and one for a node the instanced scene does not have
+    // is dropped: both leave the scene looking as if nothing was set.
+    {
+        var scratch = std.heap.ArenaAllocator.init(allocator);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        if (try instance_tree.build(arena, doc, .{ .project_root = ctx.project_root, .io = ctx.io })) |tree| {
+            for (tree.redeclared) |item| {
+                const section = &doc.sections.items[item.section_index];
+                const msg = try std.fmt.allocPrint(arena, "node {s} under {s} has a type, so Godot adds it as a new node, but the instanced scene already has {s}/{s}: that node keeps its own values, and the scene gains a second one beside it. An override of a node inside an instance carries no type. Any godot-cli write to this scene rewrites the section as the override (scene normalize does only that)", .{ section.header.getString("name") orelse "", section.header.getString("parent") orelse "", item.parent, item.name });
+                try report.add(allocator, .err, "instance_child_redeclared", msg, section.line);
+            }
+            for (tree.missing) |item| {
+                const section = &doc.sections.items[item.section_index];
+                const msg = try std.fmt.allocPrint(arena, "node {s} under {s} overrides a node inside an instance, but {s} has no node there, so Godot drops the section and its values when the scene loads. The node was renamed, moved or removed in that scene, or the name is wrong", .{ item.name, item.parent, item.scene_path orelse "the instanced scene" });
+                try report.add(allocator, .warning, "instance_child_missing", msg, section.line);
+            }
         }
     }
     return report;

@@ -15,6 +15,20 @@ Agent/tooling changes that affect LLM workflows belong here too (docs, skills, i
 
 ## [Unreleased]
 
+## [0.31.1] — 2026-12-04
+
+### Fixed
+
+- **An override of a node inside an instance added a second node.** The `instance_override` op with `child`, and the `catalog_button` recipe's label, wrote the section with a `type`: `[node name="Bar/Label" parent="HUD" type="Label"]`. Godot reads any section with a `type` as a new node, so the scene gained a node beside the real one, the real one kept its values, nothing was logged and `scene validate` passed. The section is now what the editor writes: `[node name="Label" parent="HUD/Bar" parent_id_path=PackedInt32Array(200, 20) index="1" unique_id=22]`, with no `type`, the node's own name, its parent's path, and its place and ids from the instanced scene, put where a save puts it, with `[editable path="HUD"]` after the nodes and one more for each instance nested on the way in. With `--project-root` the instanced scene is read, and a `child` it does not have is refused as `child_not_in_instance` with the paths it does have. Without it, or under an imported model such as a `.glb`, the section is the least that still loads as an override. `type` is read past, so older patches apply. Checked against Godot 4.8 beta 3: its own save of a scene with overrides two instances deep came back the same as ours, line for line. Over the demo corpus, the 45 overrides of nodes in readable scenes, across 7 scenes, were stripped and rebuilt with the editor's headers and order.
+- **A scene written the old way is repaired.** Any write to it rewrites each such section as the override it was meant to be and says so in a note; `scene normalize` does only that.
+- **A node reference on a node inside an instance is listed.** The `node_paths` entry from 0.31.0 was not written for an override section, which has no script line of its own; the instanced scene is now read for it. It was also missed on an instance added earlier in the same patch.
+- **A child with the root's name was read as the root.** `parent="Enemy"` under a root called `Enemy` means the child `Enemy`, as it does to Godot, when the root has one. One of Godot's demos has a node at `Enemy/Enemy/AnimationPlayer` that every command saw at `Enemy/AnimationPlayer`.
+
+### Added
+
+- **`scene set-property --node` and the `node_set` op take a path into an instance.** `--node /root/Main/HUD/Bar/Label`, where `HUD` is an instance, writes the override and marks the instance editable, with a message saying so. It used to fail with a hint naming the patch op.
+- **`instance_child_redeclared`: `scene validate` fails a section with a `type` that names a node the instanced scene already has**, and one whose name holds a path, which is what the old op wrote. **`instance_child_missing`** warns of an override for a node the instanced scene does not have, which Godot drops on load: the node was renamed or removed there. Neither fires on any of the 397 demo scenes.
+
 ## [0.31.0] — 2026-11-30
 
 ### Fixed

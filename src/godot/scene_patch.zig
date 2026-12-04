@@ -27,7 +27,7 @@ pub const Error = error{
     CatalogEntryNotFound,
     ProjectRootRequired,
     NotAnInstance,
-    MissingChildType,
+    ChildNotInInstance,
 } || scene_connections.Error || scene_edit.Error || scene_resources.Error || scene_instance.Error || document.EditError || catalog_scan.ScanError || scene_undo.Error;
 
 pub const ApplyOptions = struct {
@@ -321,6 +321,12 @@ fn applyOneOp(
 
     if (std.mem.eql(u8, op_name, "node_set")) {
         const path = try requiredString(op_value.object, "path");
+        // A path inside an instance: setting a value there is an override,
+        // and the section for it is made first. Taking a line out of a node
+        // the scene never overrode has nothing to remove and makes nothing.
+        const removes_only = if (op_value.object.get("value")) |raw| raw == .null and op_value.object.get("properties") == null else false;
+        const child_class: ?[]const u8 = if (removes_only) null else try enterInstance(allocator, doc, path, options);
+        defer if (child_class) |class| allocator.free(class);
         // node_add takes a properties object, so this is what callers try
         // first; it used to be rejected as a missing `property`.
         if (op_value.object.get("properties")) |props| {
@@ -357,7 +363,7 @@ fn applyOneOp(
             else
                 allocator.print("{s} had no {s} line to remove", .{ path, property });
         };
-        const class_name = nodeClass(allocator, doc, path);
+        const class_name = child_class orelse nodeClass(allocator, doc, path);
         const value = if (op_value.object.get("value")) |raw| switch (raw) {
             .integer, .float => try numberTextFor(allocator, class_name, scriptNumberKindAt(options, doc, path, property), property, raw),
             else => try requiredPropertyValue(allocator, class_name, op_value.object, "value"),
@@ -561,9 +567,6 @@ fn applyOneOp(
     if (std.mem.eql(u8, op_name, "instance_override")) {
         const path = try requiredString(op_value.object, "path");
         const property = try requiredString(op_value.object, "property");
-        // A property on a node inside the instanced scene: its class is there.
-        const value = try requiredPropertyValue(allocator, null, op_value.object, "value");
-        defer allocator.free(value);
         const ensure_editable = readBool(op_value.object.get("editable")) orelse true;
 
         const child_name = if (op_value.object.get("child")) |child_value|
@@ -572,34 +575,26 @@ fn applyOneOp(
             null;
 
         if (child_name) |name| {
-            const child_type = if (op_value.object.get("type")) |type_value|
-                try jsonString(type_value)
-            else
-                null;
-
-            const child_path_guess = try allocator.print("{s}/{s}", .{ path, name });
-            defer allocator.free(child_path_guess);
+            // `type` was once required and written into the section, which
+            // made Godot add a second node. The instanced scene says what
+            // the node is; the field is read past so old patches apply.
+            const made = try scene_instance.ensureChildSection(allocator, doc, .{ .project_root = options.project_root, .io = options.io }, path, name, ensure_editable);
+            defer made.deinit(allocator);
+            const value = try requiredPropertyValue(allocator, if (made.class.len != 0) made.class else null, op_value.object, "value");
+            defer allocator.free(value);
             if (options.undo) |recorder| {
-                if (try scene_undo.readNodePropertyRaw(allocator, doc, child_path_guess, property)) |old_value| {
-                    defer allocator.free(old_value);
-                    try scene_undo.recordNodeSetUndo(recorder, child_path_guess, property, old_value);
-                }
+                const old_value = try scene_undo.readNodePropertyRaw(allocator, doc, made.path, property);
+                defer if (old_value) |text| allocator.free(text);
+                try scene_undo.recordNodeSetUndo(recorder, made.path, property, old_value);
             }
-
-            const child_path = try scene_instance.setInstanceChildOverride(
-                allocator,
-                doc,
-                path,
-                name,
-                child_type,
-                property,
-                value,
-                ensure_editable,
-            );
-            defer allocator.free(child_path);
-            return allocator.print("overrode {s}.{s} on instance child {s}", .{ name, property, path });
+            try scene_edit.setNodeProperty(allocator, doc, made.path, property, value);
+            if (!made.checked) return allocator.print("overrode {s} on {s} inside instance {s}; the instanced scene was not read, so the node is taken on trust (--project-root lets it be checked)", .{ property, name, path });
+            return allocator.print("overrode {s} on {s} inside instance {s}", .{ property, name, path });
         }
 
+        // A property of the instanced scene's root: its class is in that scene.
+        const value = try requiredPropertyValue(allocator, null, op_value.object, "value");
+        defer allocator.free(value);
         if (options.undo) |recorder| {
             if (try scene_undo.readNodePropertyRaw(allocator, doc, path, property)) |old_value| {
                 defer allocator.free(old_value);
@@ -767,6 +762,30 @@ fn numberTextWith(allocator: std.mem.Allocator, class_name: ?[]const u8, script_
 
 /// The class written on the node at `node_path`; null for an instance, whose
 /// class lives in the scene it instances.
+/// When `node_path` names a node inside an instance that this scene has not
+/// overrode yet, give it the section an override needs. Returns the node's
+/// class from the instanced scene when that scene was read.
+fn enterInstance(allocator: std.mem.Allocator, doc: *document.Document, node_path: []const u8, options: ApplyOptions) Error!?[]const u8 {
+    var list = try node_tree.collectNodes(allocator, doc);
+    defer list.deinit(allocator);
+    if (node_tree.findByPath(&list, node_path) != null) return null;
+    const instance = scene_connections.instanceAncestor(&list, node_path) orelse return null;
+    const made = try scene_instance.ensureChildSection(
+        allocator,
+        doc,
+        .{ .project_root = options.project_root, .io = options.io },
+        instance.path,
+        node_path[instance.path.len + 1 ..],
+        true,
+    );
+    allocator.free(made.path);
+    if (made.class.len == 0) {
+        allocator.free(made.class);
+        return null;
+    }
+    return made.class;
+}
+
 fn nodeClass(allocator: std.mem.Allocator, doc: *const document.Document, node_path: []const u8) ?[]const u8 {
     var list = node_tree.collectNodes(allocator, doc) catch return null;
     defer list.deinit(allocator);

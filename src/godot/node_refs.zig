@@ -15,6 +15,7 @@ const gdscript_scan = @import("gdscript_scan.zig");
 const csharp_scan = @import("csharp_scan.zig");
 const class_info = @import("class_info.zig");
 const id_validate = @import("id_validate.zig");
+const instance_tree = @import("instance_tree.zig");
 const lex = @import("variant/lex.zig");
 
 pub const Context = struct {
@@ -39,10 +40,24 @@ pub fn unlisted(arena: std.mem.Allocator, doc: *const document.Document, ctx: Co
     var found: std.ArrayList(Unlisted) = .empty;
     if (ctx.project_root == null or ctx.io == null) return found.items;
 
+    var tree: ?instance_tree.Tree = null;
+    var tree_built = false;
     for (doc.sections.items, 0..) |*section, section_index| {
         if (!std.mem.eql(u8, section.header.name, "node")) continue;
         var script: ?Script = null;
         var looked = false;
+        // An override of a node inside an instance says nothing of what the
+        // node is: its class and its script are in the instanced scene.
+        var inner: ?*instance_tree.Node = null;
+        if (id_validate.isInstanceOverride(&section.header) and section.properties.items.len != 0) {
+            if (!tree_built) {
+                tree_built = true;
+                tree = try instance_tree.build(arena, doc, .{ .project_root = ctx.project_root, .io = ctx.io });
+            }
+            if (tree) |*built| inner = try instance_tree.nodeOfSection(arena, built, section_index);
+        }
+        const class_of: ?[]const u8 = section.header.getString("type") orelse
+            if (inner) |node| (if (node.class.len != 0) node.class else null) else null;
         for (section.properties.items) |line| {
             const equals = std.mem.indexOf(u8, line.raw, " = ") orelse continue;
             const name = line.raw[0..equals];
@@ -50,7 +65,7 @@ pub fn unlisted(arena: std.mem.Allocator, doc: *const document.Document, ctx: Co
             if (isListed(section, name)) continue;
             // The engine has a few of its own, such as Control's
             // shortcut_context; most of its paths are plain NodePaths.
-            if (section.header.getString("type")) |class| {
+            if (class_of) |class| {
                 if (class_info.findProperty(class, name)) |property| {
                     if (isNodeType(property.type_name, shape)) try found.append(arena, .{
                         .section_index = section_index,
@@ -65,6 +80,9 @@ pub fn unlisted(arena: std.mem.Allocator, doc: *const document.Document, ctx: Co
             if (!looked) {
                 looked = true;
                 script = scriptOfSection(arena, doc, ctx, section, 0);
+                if (script == null) if (inner) |node| if (node.source_doc) |source| {
+                    script = scriptOfSection(arena, source, ctx, &source.sections.items[node.source_section], 0);
+                };
             }
             const declared = exportType(arena, ctx, script orelse break, name) orelse continue;
             if (!isNodeType(declared, shape)) continue;
@@ -196,7 +214,7 @@ fn scriptOfSection(arena: std.mem.Allocator, doc: *const document.Document, ctx:
         return null;
     }
     if (depth > 8) return null;
-    const instance = section.header.getRaw("instance") orelse return null;
+    const instance = section.header.getString("instance") orelse return null;
     const scene_path = id_validate.extPathOf(doc, instance) orelse return null;
     if (!std.mem.startsWith(u8, scene_path, "res://") or !std.mem.endsWith(u8, scene_path, ".tscn")) return null;
     const full = std.fs.path.join(arena, &.{ ctx.project_root.?, scene_path["res://".len..] }) catch return null;

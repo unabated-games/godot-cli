@@ -1,5 +1,26 @@
 # Open asks
 
+Four left by the instance override fix (2026-12-04), which a session's
+report started: an override of a node inside an instance was written with a
+`type`, and Godot loaded it as a second node.
+
+- **No node can be added under a node inside an instance** (M). `scene node
+  add --parent /root/Main/HUD/Bar` fails as `ParentNotFound` unless `Bar` has an
+  override section. The editor writes such a node with its parent's path, a
+  `parent_id_path` and an `index`.
+- **`node add` does not see the names an instance brings** (S). A new node
+  under an instance, named as one of the instance's own children, is written;
+  the next write turns it into an override of that child, with a note.
+- **`scene describe` shows a redeclared node at the real node's path** (S).
+  Trial 53 (2026-12-04) read a scene written the old way and saw one node at
+  `Panel/Rows/Title`, with nothing to say it was a second one; `scene validate`
+  is what told it. The same trial asked again for a way to read a value from
+  the running tree, which is trial 52's ask below.
+- **An imported model's nodes are not read** (M). Under an instance of a
+  `.glb`, `.gltf` or `.fbx` an override is written without `index` or ids and a
+  wrong name is not refused, since the nodes are in Godot's import cache and
+  not in a `.tscn`.
+
 Five, from trials 50 and 51 (2026-11-25), which each repaired a copy of the
 site's demo game after its files had been moved, renamed and deleted by hand.
 Trial 50's other three asks shipped in 0.30.0, and trial 51 confirmed them.

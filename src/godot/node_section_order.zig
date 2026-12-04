@@ -220,7 +220,7 @@ pub fn validateNodeParentOrder(
     for (ordered.items) |node| {
         if (node.parent.len == 0) continue;
 
-        const parent_path = try parentViewportPath(allocator, root_path, node.parent);
+        const parent_path = try parentViewportPath(allocator, root_path, node.parent, node_tree.rootNameMeansRoot(&list));
         defer allocator.free(parent_path);
 
         // A parent inside an instanced scene comes from that scene, so it
@@ -265,9 +265,9 @@ fn findSceneRoot(list: *const node_tree.NodeList) ?*const node_tree.NodeInfo {
     return null;
 }
 
-fn parentViewportPath(allocator: std.mem.Allocator, root_path: []const u8, parent_attr: []const u8) ![]const u8 {
+fn parentViewportPath(allocator: std.mem.Allocator, root_path: []const u8, parent_attr: []const u8, root_alias: bool) ![]const u8 {
     const root_name = root_path["/root/".len..];
-    if (std.mem.eql(u8, parent_attr, ".") or std.mem.eql(u8, parent_attr, root_name)) {
+    if (std.mem.eql(u8, parent_attr, ".") or (root_alias and std.mem.eql(u8, parent_attr, root_name))) {
         return try allocator.dupe(u8, root_path);
     }
     return try allocator.print("/root/{s}/{s}", .{ root_name, parent_attr });
@@ -288,7 +288,7 @@ fn topologicalNodeSectionOrder(allocator: std.mem.Allocator, list: *const node_t
 
     for (list.nodes) |*node| {
         if (node.parent.len == 0) continue;
-        const parent_path = try parentViewportPath(allocator, scene_root.path, node.parent);
+        const parent_path = try parentViewportPath(allocator, scene_root.path, node.parent, node_tree.rootNameMeansRoot(list));
         const gop = try child_lists.getOrPut(parent_path);
         if (gop.found_existing) {
             allocator.free(parent_path);

@@ -1,4 +1,4 @@
-.TH GODOT\-CLI 1 "2026-11-30" "godot-cli 0.31.0" "godot-cli Manual"
+.TH GODOT\-CLI 1 "2026-12-04" "godot-cli 0.31.1" "godot-cli Manual"
 .SH NAME
 godot\-cli \- Create, edit, and manipulate Godot scenes and resource files
 .SH SYNOPSIS
@@ -1501,7 +1501,11 @@ error: the name comes back under not_present
 Write value verbatim without Variant normalization
 .TP
 \fB\-\-node\fR \fIvalue\fR
-Target node by viewport path (e.g. /root/Main/Player)
+Target node by viewport path (e.g. /root/Main/Player). A path
+into an instance (/root/Main/HUD/Bar/Label, where HUD is an
+instance) writes an override of that node and marks the instance
+editable; with \-\-project\-root the instanced scene is read
+and a path it lacks is refused
 .TP
 \fB\-\-node\-name\fR \fIvalue\fR
 Target node section by name attribute
@@ -1559,10 +1563,15 @@ Repair scene\-local IDs and sort ext_resource sections for
 save
 .PP
 Runs Godot\-compatible save preparation without editing properties.
-changed says whether the save changes the file, so \-\-dry\-run
-answers "is this file already written the way a save writes
-it?"; a dry run also returns preview_sections, the exact text
-of each section a save would change or add.
+With \-\-project\-root it also makes the two repairs every
+write makes, each reported in a message: a node reference missing
+from its node's node_paths is listed, and a section with a
+type that names a node an instanced scene already has is rewritten
+as the override of that node. changed says whether the save
+changes the file, so \-\-dry\-run answers "is this file already
+written the way a save writes it?"; a dry run also returns
+preview_sections, the exact text of each section a save would
+change or add.
 .TP
 \fIfile\fR
 Scene or resource file (.tscn or .tres)

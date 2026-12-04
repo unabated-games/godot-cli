@@ -1,0 +1,9 @@
+[gd_scene format=3 uid="uid://c0mainfixture01"]
+
+[ext_resource type="PackedScene" uid="uid://c0hudfixture001" path="res://hud.tscn" id="1_hud"]
+
+[node name="Main" type="Node2D" unique_id=100]
+
+[node name="HUD" parent="." unique_id=200 instance=ExtResource("1_hud")]
+
+[node name="After" type="Node2D" parent="." unique_id=300]

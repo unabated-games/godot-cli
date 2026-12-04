@@ -8,6 +8,8 @@ const scene_edit = @import("scene_edit.zig");
 const scene_resources = @import("scene_resources.zig");
 const node_section_order = @import("node_section_order.zig");
 const project_config = @import("project_config.zig");
+const instance_tree = @import("instance_tree.zig");
+const error_details = @import("error_details.zig");
 
 pub const Error = error{
     OutOfMemory,
@@ -18,7 +20,7 @@ pub const Error = error{
     NodeNotFound,
     AmbiguousNodeName,
     NotAnInstance,
-    MissingChildType,
+    ChildNotInInstance,
 } || scene_resources.Error || document.EditError || node_tree.Error || scene_edit.Error;
 
 pub const AddInstanceResult = struct {
@@ -160,53 +162,247 @@ pub fn setInstanceProperty(
     try scene_edit.setNodeProperty(allocator, doc, instance_path, property, value);
 }
 
-pub fn setInstanceChildOverride(
+/// The section that overrides a node inside an instance, made if the scene
+/// has none yet.
+pub const ChildSection = struct {
+    /// Viewport path of the node, e.g. `/root/Main/HUD/Bar/Label`.
+    path: []const u8,
+    /// Its class in the instanced scene. Empty when that scene was not read.
+    class: []const u8,
+    created: bool,
+    /// Whether the instanced scene was read, and the node found in it.
+    checked: bool,
+    marked_editable: bool,
+
+    pub fn deinit(self: *const ChildSection, allocator: std.mem.Allocator) void {
+        allocator.free(self.path);
+        allocator.free(self.class);
+    }
+};
+
+/// Give `child`, a node inside the instance at `instance_path`, a section
+/// to hold overrides, written as the editor writes one: no `type`, the node's
+/// own name, its parent's path, and its place and ids from the instanced
+/// scene. A section with a `type` would be a second node.
+///
+/// With the project in `ctx` the instanced scene is read and a `child` it
+/// does not have is refused. Without it the section is the least that still
+/// loads as an override, and the node is taken on trust.
+pub fn ensureChildSection(
     allocator: std.mem.Allocator,
     doc: *document.Document,
+    ctx: instance_tree.Context,
     instance_path: []const u8,
-    child_name: []const u8,
-    child_type: ?[]const u8,
-    property: []const u8,
-    value: []const u8,
+    child: []const u8,
     ensure_editable: bool,
-) Error![]const u8 {
-    var list = try node_tree.collectNodes(allocator, doc);
-    defer list.deinit(allocator);
-
-    const scene_root = try findSceneRoot(&list) orelse return error.NoSceneRoot;
-    const instance = node_tree.findByPath(&list, instance_path) orelse return error.NodeNotFound;
-    const instance_section = doc.sections.items[instance.section_index];
-    if (instance_section.header.getString("instance") == null) return error.NotAnInstance;
-
-    if (ensure_editable) {
-        try ensureEditableInstance(allocator, doc, instance_path);
+) Error!ChildSection {
+    if (child.len == 0 or child[0] == '/' or child[child.len - 1] == '/') return error.InvalidNodePath;
+    var segments = std.mem.splitScalar(u8, child, '/');
+    while (segments.next()) |segment| {
+        if (segment.len == 0 or std.mem.eql(u8, segment, ".") or std.mem.eql(u8, segment, "..")) return error.InvalidNodePath;
     }
 
-    const child_path = try allocator.print("{s}/{s}", .{ instance_path, child_name });
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // A section the old op left for this node is put right first, so the
+    // value lands on an override and not on the stray node.
+    _ = try repairRedeclared(arena, allocator, doc, ctx);
+
+    var list = try node_tree.collectNodes(allocator, doc);
+    defer list.deinit(allocator);
+    const scene_root = try findSceneRoot(&list) orelse return error.NoSceneRoot;
+    const instance = node_tree.findByPath(&list, instance_path) orelse return error.NodeNotFound;
+    if (doc.sections.items[instance.section_index].header.getString("instance") == null) return error.NotAnInstance;
+
+    const child_path = try allocator.print("{s}/{s}", .{ instance_path, child });
     errdefer allocator.free(child_path);
 
-    const child_node = node_tree.findByPath(&list, child_path);
-    if (child_node == null) {
-        const node_type = child_type orelse return error.MissingChildType;
-        const parent_attr = try scene_edit.nodePathPrefixFromViewport(allocator, scene_root.name, instance_path);
-        defer allocator.free(parent_attr);
+    const tree = try instance_tree.build(arena, doc, ctx) orelse return error.NoSceneRoot;
+    const found = instance_tree.find(&tree, child_path);
 
-        var header = tag.Tag{ .name = try allocator.dupe(u8, "node"), .fields = .{} };
+    var result: ChildSection = .{
+        .path = child_path,
+        .class = "",
+        .created = false,
+        .checked = found == .node,
+        .marked_editable = false,
+    };
+
+    if (node_tree.findByPath(&list, child_path) == null) {
+        var header: tag.Tag = undefined;
+        var insert_at: usize = undefined;
+        switch (found) {
+            .node => |node| {
+                header = try instance_tree.overrideHeader(arena, allocator, &tree, node);
+                insert_at = try instance_tree.sectionIndexFor(arena, &tree, node) orelse
+                    (document.lastNodeSectionIndex(doc) orelse doc.sections.items.len - 1) + 1;
+            },
+            .unknown => {
+                const slash = std.mem.lastIndexOfScalar(u8, child_path, '/').?;
+                const parent_attr = try scene_edit.viewportPathToParentAttr(allocator, scene_root.name, child_path[0..slash]);
+                defer allocator.free(parent_attr);
+                header = tag.Tag{ .name = try allocator.dupe(u8, "node"), .fields = .{} };
+                errdefer header.deinit(allocator);
+                try header.setStringField(allocator, "name", child_path[slash + 1 ..]);
+                try header.setStringField(allocator, "parent", parent_attr);
+                insert_at = try node_section_order.insertIndexForNewChild(allocator, doc, instance_path);
+            },
+            .missing => |last| {
+                const scene = scenePathAbove(last) orelse instance.instance_path orelse "the instanced scene";
+                const names = try instance_tree.pathsUnder(arena, instanceAbove(last) orelse last, 24);
+                const hint = if (names.len == 0)
+                    try allocator.print("{s} has no node {s}, and no nodes under its root", .{ scene, child })
+                else
+                    try allocator.print("{s} has no node {s}; under its root it has: {s}", .{ scene, child, try std.mem.join(arena, ", ", names) });
+                error_details.record(.{ .field = "child", .value = child, .hint = hint });
+                return error.ChildNotInInstance;
+            },
+        }
         errdefer header.deinit(allocator);
-        try header.setStringField(allocator, "name", child_name);
-        try header.setStringField(allocator, "parent", parent_attr);
-        try header.setStringField(allocator, "type", node_type);
-
-        _ = try document.appendSection(doc, allocator, .{
+        try document.insertSection(doc, allocator, insert_at, .{
             .line = 0,
             .leading_blank_lines = 1,
             .header = header,
             .properties = .empty,
         });
+        result.created = true;
+        const own_attr = try scene_edit.nodePathPrefixFromViewport(allocator, scene_root.name, child_path);
+        defer allocator.free(own_attr);
+        dropIdPathsUnder(allocator, doc, own_attr);
     }
 
-    try scene_edit.setNodeProperty(allocator, doc, child_path, property, value);
-    return child_path;
+    if (found == .node) result.class = try allocator.dupe(u8, found.node.class);
+    errdefer allocator.free(result.class);
+
+    if (ensure_editable) {
+        // The editor shows a node only when every instance above it is
+        // editable, and drops the override on save otherwise.
+        var inside: std.ArrayList([]const u8) = .empty;
+        if (found == .node) {
+            var at: ?*instance_tree.Node = found.node.parent;
+            while (at) |node| : (at = node.parent) {
+                if (node == tree.root) break;
+                if (node.scene_path == null) continue;
+                try inside.append(arena, try std.fmt.allocPrint(arena, "/root/{s}/{s}", .{ tree.root.name, try instance_tree.attrOf(arena, &tree, node) }));
+            }
+            std.mem.reverse([]const u8, inside.items);
+        } else if (!std.mem.eql(u8, instance_path, scene_root.path)) {
+            // The root of an inherited scene is not an instance to mark.
+            try inside.append(arena, instance_path);
+        }
+        for (inside.items) |path| {
+            if (try ensureEditable(allocator, doc, path)) result.marked_editable = true;
+        }
+    }
+    return result;
+}
+
+/// Godot names a parent by ids only when the parent has no section of its
+/// own. Once `parent_attr` has one, the sections under it lose theirs.
+fn dropIdPathsUnder(allocator: std.mem.Allocator, doc: *document.Document, parent_attr: []const u8) void {
+    for (doc.sections.items) |*section| {
+        if (!std.mem.eql(u8, section.header.name, "node")) continue;
+        const parent = section.header.getString("parent") orelse continue;
+        if (std.mem.eql(u8, parent, parent_attr)) section.header.removeField(allocator, "parent_id_path");
+    }
+}
+
+fn instanceAbove(start: *instance_tree.Node) ?*instance_tree.Node {
+    var at: ?*instance_tree.Node = start;
+    while (at) |node| : (at = node.parent) {
+        if (node.scene_path != null) return node;
+    }
+    return null;
+}
+
+fn scenePathAbove(start: *instance_tree.Node) ?[]const u8 {
+    return (instanceAbove(start) orelse return null).scene_path;
+}
+
+/// Override one property of a node inside an instance.
+pub fn setInstanceChildOverride(
+    allocator: std.mem.Allocator,
+    doc: *document.Document,
+    ctx: instance_tree.Context,
+    instance_path: []const u8,
+    child_name: []const u8,
+    property: []const u8,
+    value: []const u8,
+    ensure_editable: bool,
+) Error![]const u8 {
+    const made = try ensureChildSection(allocator, doc, ctx, instance_path, child_name, ensure_editable);
+    allocator.free(made.class);
+    errdefer allocator.free(made.path);
+    try scene_edit.setNodeProperty(allocator, doc, made.path, property, value);
+    return made.path;
+}
+
+pub const Repaired = struct {
+    /// Viewport path of the node the section now overrides.
+    node: []const u8,
+    /// The header name the section had.
+    was: []const u8,
+};
+
+/// Turn each section that redeclares a node an instance already has into the
+/// override it was written to be. `instance_override` with `child` wrote
+/// these until 0.31.0, with a `type`, and Godot loaded each as a second node.
+/// The result is allocated in `arena`.
+pub fn repairRedeclared(
+    arena: std.mem.Allocator,
+    allocator: std.mem.Allocator,
+    doc: *document.Document,
+    ctx: instance_tree.Context,
+) Error![]const Repaired {
+    var out: std.ArrayList(Repaired) = .empty;
+    var rounds: usize = 0;
+    while (rounds < 256) : (rounds += 1) {
+        const tree = try instance_tree.build(arena, doc, ctx) orelse break;
+        if (tree.redeclared.len == 0) break;
+        const item = tree.redeclared[0];
+
+        var section = try document.removeSection(doc, item.section_index);
+        errdefer section.deinit(allocator);
+        const was = try arena.dupe(u8, section.header.getString("name") orelse "");
+
+        var header = if (item.existing) |node|
+            try instance_tree.overrideHeader(arena, allocator, &tree, node)
+        else blk: {
+            var made = tag.Tag{ .name = try allocator.dupe(u8, "node"), .fields = .{} };
+            errdefer made.deinit(allocator);
+            try made.setStringField(allocator, "name", item.name);
+            try made.setStringField(allocator, "parent", item.parent);
+            break :blk made;
+        };
+        errdefer header.deinit(allocator);
+        // Whatever else the header carried stays: a write may have listed
+        // a node reference there.
+        if (section.header.getRaw("node_paths")) |raw| try header.setRawField(allocator, "node_paths", raw);
+        if (section.header.getRaw("groups")) |raw| try header.setRawField(allocator, "groups", raw);
+        section.header.deinit(allocator);
+        section.header = header;
+
+        // The section came out of the document, so the tree's indexes are
+        // stale: build again to place it.
+        const without = try instance_tree.build(arena, doc, ctx) orelse return error.NoSceneRoot;
+        const viewport = try std.fmt.allocPrint(arena, "/root/{s}/{s}/{s}", .{ without.root.name, item.parent, item.name });
+        const insert_at = switch (instance_tree.find(&without, viewport)) {
+            .node => |node| try instance_tree.sectionIndexFor(arena, &without, node) orelse
+                (document.lastNodeSectionIndex(doc) orelse doc.sections.items.len - 1) + 1,
+            .unknown => |node| try node_section_order.insertIndexForNewChild(
+                allocator,
+                doc,
+                try std.fmt.allocPrint(arena, "/root/{s}/{s}", .{ without.root.name, try instance_tree.attrOf(arena, &without, node) }),
+            ),
+            .missing => (document.lastNodeSectionIndex(doc) orelse doc.sections.items.len - 1) + 1,
+        };
+        try document.insertSection(doc, allocator, insert_at, section);
+        dropIdPathsUnder(allocator, doc, try std.fmt.allocPrint(arena, "{s}/{s}", .{ item.parent, item.name }));
+        try out.append(arena, .{ .node = viewport, .was = was });
+    }
+    return out.items;
 }
 
 fn hasEditableSection(doc: *const document.Document, editable_path: []const u8) bool {
@@ -237,12 +433,54 @@ fn addEditableInstanceSection(allocator: std.mem.Allocator, doc: *document.Docum
     errdefer header.deinit(allocator);
     try header.setStringField(allocator, "path", node_path);
 
-    _ = try document.appendSection(doc, allocator, .{
+    // Godot writes the editable paths as one block after everything else,
+    // in the order a save walks the instances: a blank line ahead of the
+    // first and none between them.
+    const rank = try editableRank(allocator, doc, node_path);
+    var insert_at = doc.sections.items.len;
+    var first: ?usize = null;
+    for (doc.sections.items, 0..) |section, index| {
+        if (!std.mem.eql(u8, section.header.name, "editable")) continue;
+        if (first == null) first = index;
+        const other = try editableRank(allocator, doc, section.header.getString("path") orelse "");
+        if (other > rank) {
+            insert_at = index;
+            break;
+        }
+    }
+    const leads = first == null or insert_at == first.?;
+    try document.insertSection(doc, allocator, insert_at, .{
         .line = 0,
-        .leading_blank_lines = 1,
+        .leading_blank_lines = if (leads) 1 else 0,
         .header = header,
         .properties = .empty,
     });
+    if (leads and insert_at + 1 < doc.sections.items.len and
+        std.mem.eql(u8, doc.sections.items[insert_at + 1].header.name, "editable"))
+    {
+        doc.sections.items[insert_at + 1].leading_blank_lines = 0;
+    }
+}
+
+/// Where an editable path falls in a save's walk: the section of the
+/// instance it names, or of the nearest node above it that has one.
+fn editableRank(allocator: std.mem.Allocator, doc: *const document.Document, editable_path: []const u8) Error!usize {
+    var list = try node_tree.collectNodes(allocator, doc);
+    defer list.deinit(allocator);
+    const root = try findSceneRoot(&list) orelse return 0;
+    var best: usize = 0;
+    var best_len: usize = 0;
+    for (list.nodes) |*node| {
+        const prefix = scene_edit.nodePathPrefixFromViewport(allocator, root.name, node.path) catch continue;
+        defer allocator.free(prefix);
+        if (prefix.len == 0 or prefix.len < best_len) continue;
+        const covers = std.mem.eql(u8, editable_path, prefix) or
+            (std.mem.startsWith(u8, editable_path, prefix) and editable_path.len > prefix.len and editable_path[prefix.len] == '/');
+        if (!covers) continue;
+        best = node.section_index;
+        best_len = prefix.len;
+    }
+    return best;
 }
 
 fn findSceneRoot(list: *const node_tree.NodeList) Error!?*const node_tree.NodeInfo {
@@ -339,40 +577,83 @@ test "reuse existing packed scene ext resource" {
     try std.testing.expectEqual(@as(usize, 4), doc.sections.items.len);
 }
 
-test "instance child override adds editable section and property" {
+test "instance child override writes what the editor writes" {
     const allocator = std.testing.allocator;
-    const source =
-        \\[gd_scene format=3]
-        \\
-        \\[ext_resource type="PackedScene" path="res://ui/button/button.tscn" id="1_btn"]
-        \\
-        \\[node name="Main" type="Node2D"]
-        \\
-        \\[node name="MyButton" parent="." instance=ExtResource("1_btn")]
-        \\
-    ;
-    var doc = try document.parseBytes(allocator, source);
+    var doc = try document.parseFile(allocator, std.testing.io, "test_fixtures/instance_override/main.tscn");
     defer doc.deinit(allocator);
+    const ctx: instance_tree.Context = .{ .project_root = "test_fixtures/instance_override", .io = std.testing.io };
 
-    const child_path = try setInstanceChildOverride(
-        allocator,
-        &doc,
-        "/root/Main/MyButton",
-        "Label",
-        "Label",
-        "text",
-        "\"Start\"",
-        true,
-    );
+    const child_path = try setInstanceChildOverride(allocator, &doc, ctx, "/root/Main/HUD", "Bar/Label", "text", "\"Score\"", true);
     defer allocator.free(child_path);
+    try std.testing.expectEqualStrings("/root/Main/HUD/Bar/Label", child_path);
 
-    try std.testing.expectEqualStrings("/root/Main/MyButton/Label", child_path);
+    // A second override, of a node a save walks first, goes ahead of it.
+    const title_path = try setInstanceChildOverride(allocator, &doc, ctx, "/root/Main/HUD", "Bar/Title", "text", "\"Top\"", true);
+    defer allocator.free(title_path);
+    // Inside the instance that the instanced scene holds, both are marked.
+    const glyph_path = try setInstanceChildOverride(allocator, &doc, ctx, "/root/Main/HUD", "Slot/Icon/Frame/Glyph", "visible", "false", true);
+    defer allocator.free(glyph_path);
 
-    var has_editable = false;
-    for (doc.sections.items) |section| {
-        if (std.mem.eql(u8, section.header.name, "editable")) has_editable = true;
-    }
-    try std.testing.expect(has_editable);
+    const writer = @import("text_format/writer.zig");
+    const text = try writer.writeDocument(allocator, &doc);
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings(
+        \\[gd_scene format=3 uid="uid://c0mainfixture01"]
+        \\
+        \\[ext_resource type="PackedScene" uid="uid://c0hudfixture001" path="res://hud.tscn" id="1_hud"]
+        \\
+        \\[node name="Main" type="Node2D" unique_id=100]
+        \\
+        \\[node name="HUD" parent="." unique_id=200 instance=ExtResource("1_hud")]
+        \\
+        \\[node name="Title" parent="HUD/Bar" parent_id_path=PackedInt32Array(200, 20) index="0" unique_id=21]
+        \\text = "Top"
+        \\
+        \\[node name="Label" parent="HUD/Bar" parent_id_path=PackedInt32Array(200, 20) index="1" unique_id=22]
+        \\text = "Score"
+        \\
+        \\[node name="Glyph" parent="HUD/Slot/Icon/Frame" parent_id_path=PackedInt32Array(200, 30, 2) index="0" unique_id=3]
+        \\visible = false
+        \\
+        \\[node name="After" type="Node2D" parent="." unique_id=300]
+        \\
+        \\[editable path="HUD"]
+        \\[editable path="HUD/Slot/Icon"]
+        \\
+    , text);
+
+    // The hint outlives the call, as it does in a command, whose allocator
+    // is an arena: nothing reaches the document before the refusal.
+    var hint_arena = std.heap.ArenaAllocator.init(allocator);
+    defer hint_arena.deinit();
+    try std.testing.expectError(error.ChildNotInInstance, setInstanceChildOverride(hint_arena.allocator(), &doc, ctx, "/root/Main/HUD", "Bar/Nope", "text", "\"x\"", true));
+    error_details.clear();
+}
+
+test "a section the old override op wrote becomes an override" {
+    const allocator = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    var doc = try document.parseFile(allocator, std.testing.io, "test_fixtures/instance_override/redeclared.tscn");
+    defer doc.deinit(allocator);
+    const ctx: instance_tree.Context = .{ .project_root = "test_fixtures/instance_override", .io = std.testing.io };
+
+    const repaired = try repairRedeclared(arena_state.allocator(), allocator, &doc, ctx);
+    try std.testing.expectEqual(@as(usize, 2), repaired.len);
+    try std.testing.expectEqualStrings("/root/Main/HUD/Bar/Label", repaired[0].node);
+    try std.testing.expectEqualStrings("Bar/Label", repaired[0].was);
+
+    const bar = &doc.sections.items[4].header;
+    try std.testing.expectEqualStrings("Bar", bar.getString("name").?);
+    try std.testing.expectEqualStrings("HUD", bar.getString("parent").?);
+    try std.testing.expect(bar.getString("type") == null);
+    try std.testing.expectEqual(@as(?i64, 20), bar.getInteger("unique_id"));
+    const label = &doc.sections.items[5].header;
+    try std.testing.expectEqualStrings("Label", label.getString("name").?);
+    try std.testing.expectEqualStrings("HUD/Bar", label.getString("parent").?);
+    // Bar has a section now, so Godot names the parent by it, with no ids.
+    try std.testing.expect(label.getRaw("parent_id_path") == null);
+    try std.testing.expectEqualStrings("After", doc.sections.items[6].header.getString("name").?);
 }
 
 test "editable instance adds editable section" {

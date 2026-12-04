@@ -274,6 +274,12 @@ fn noteWriteIssues(cli: *const app_mod.App, inv: *const spec.Invocation, output_
     const ctx: id_validate.ValidateContext = .{ .project_root = projectRootFrom(inv), .io = cli.io };
     // A node reference only loads when the node's header lists it, and
     // nothing a caller sets can put it there, so every write does.
+    // A section with a type that names a node an instance already has is a
+    // second node to Godot. `instance_override` wrote those until 0.31.0,
+    // so a scene may carry one: it becomes the override it was meant to be.
+    for (try scene_instance.repairRedeclared(cli.allocator, cli.allocator, doc, .{ .project_root = ctx.project_root, .io = cli.io })) |item| {
+        try write_notes.add(cli.allocator, try cli.allocator.print("rewrote the section for {s} as an override: it had a type, which makes Godot add a second node beside the one the instanced scene already has and leave that one unchanged", .{item.node}));
+    }
     for (try node_refs.sync(cli.allocator, cli.allocator, doc, .{ .project_root = ctx.project_root, .io = cli.io })) |item| {
         try write_notes.add(cli.allocator, try cli.allocator.print("listed {s} in node_paths on node {s}: it is declared as {s}, and Godot resolves a NodePath to a node only for properties the header lists", .{ item.property, item.node, item.declared }));
     }
@@ -492,6 +498,8 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
     }
 
     var doc = try text_format.document.parseFile(cli.allocator, cli.io, input_path);
+    var instance_note: ?[]const u8 = null;
+    var child_class: ?[]const u8 = null;
 
     const section_index: usize = blk: {
         if (inv.getOption("section-line")) |line_text| {
@@ -501,8 +509,21 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
         if (inv.getOption("node")) |node_path| {
             var list = try node_tree.collectNodes(cli.allocator, &doc);
             defer list.deinit(cli.allocator);
-            const info = node_tree.findByPath(&list, node_path) orelse return missingNode(cli, &list, "node", node_path);
-            break :blk info.section_index;
+            if (node_tree.findByPath(&list, node_path)) |info| break :blk info.section_index;
+            // A node inside an instance has no section until the scene
+            // overrides it. Setting a value is what makes one, as it does
+            // in the editor once the instance's children are editable.
+            const instance = scene_connections.instanceAncestor(&list, node_path) orelse return missingNode(cli, &list, "node", node_path);
+            if (given.len == 0) return missingNode(cli, &list, "node", node_path);
+            const made = try scene_instance.ensureChildSection(cli.allocator, &doc, .{ .project_root = projectRootFrom(inv), .io = cli.io }, instance.path, node_path[instance.path.len + 1 ..], true);
+            if (made.class.len != 0) child_class = made.class;
+            instance_note = try cli.allocator.print("{s} is inside the instance at {s}, so the value is written as an override of that node{s}{s}", .{
+                node_path,
+                instance.path,
+                if (made.marked_editable) ", and the instance is now marked editable ([editable path=…]), which the editor needs to show it" else "",
+                if (made.checked) "" else "; the instanced scene was not read, so the node is taken on trust (--project-root lets it be checked)",
+            });
+            break :blk try scene_edit.findNodeSectionIndex(cli.allocator, &doc, node_path);
         }
         if (inv.getOption("section-id")) |section_id| {
             for (doc.sections.items, 0..) |section, index| {
@@ -528,7 +549,7 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
     };
 
     removals.clearRetainingCapacity();
-    const pairs = try collectPropertyPairsAnd(cli, inv, doc.sections.items[section_index].header.getString("type"), &removals);
+    const pairs = try collectPropertyPairsAnd(cli, inv, child_class orelse doc.sections.items[section_index].header.getString("type"), &removals);
     try removals.appendSlice(cli.allocator, remove_names);
     for (removals.items) |name| {
         for (pairs) |pair| {
@@ -561,7 +582,7 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
             id_validate.scriptNumberKind(cli.allocator, &doc, .{ .project_root = projectRootFrom(inv), .io = cli.io }, &doc.sections.items[section_index], pair.name)
         else
             null;
-        const written_value = try formatPropertyValueForWrite(cli.allocator, pair.value, inv.flag("raw-value"), pair.name, doc.sections.items[section_index].header.getString("type"), script_float);
+        const written_value = try formatPropertyValueForWrite(cli.allocator, pair.value, inv.flag("raw-value"), pair.name, child_class orelse doc.sections.items[section_index].header.getString("type"), script_float);
         try text_format.document.setSectionProperty(&doc, cli.allocator, section_index, pair.name, written_value);
         if (index == 0) first_written = written_value else cli.allocator.free(written_value);
     }
@@ -581,6 +602,8 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
         try (if (took) &removed else &absent).append(.{ .string = name });
     }
 
+    // Read before the write: a write can move a section it repairs.
+    const section = doc.sections.items[section_index];
     const output_path = inv.getOption("output") orelse input_path;
     if (!inv.flag("dry-run")) {
         try writeWithPrepare(cli, inv, output_path, &doc);
@@ -588,7 +611,6 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
         try noteWriteIssues(cli, inv, output_path, &doc);
     }
 
-    const section = doc.sections.items[section_index];
     const set_text = if (pairs.len == 1)
         try cli.allocator.print("updated {s} property {s}", .{ kind, pairs[0].name })
     else if (pairs.len > 1)
@@ -603,7 +625,10 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
         "found no such line to remove"
     else
         "";
-    const summary = try cli.allocator.print("{s}{s}{s} on section line {d}", .{
+    const summary = if (instance_note != null) try cli.allocator.print("{s} on {s}, in a new override section", .{
+        set_text,
+        inv.getOption("node").?,
+    }) else try cli.allocator.print("{s}{s}{s} on section line {d}", .{
         set_text,
         if (set_text.len > 0 and removed_text.len > 0) ", " else "",
         removed_text,
@@ -623,13 +648,15 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
         // Named for removal, but the section had no such line.
         if (absent.items.len > 0) try data.put(cli.allocator, "not_present", .{ .array = absent });
     }
-    try data.put(cli.allocator, "section_line", .{ .integer = @intCast(section.line) });
+    if (instance_note == null) try data.put(cli.allocator, "section_line", .{ .integer = @intCast(section.line) });
+    if (instance_note != null) try data.put(cli.allocator, "instance_override", .{ .bool = true });
     try data.put(cli.allocator, "dry_run", .{ .bool = inv.flag("dry-run") });
     try data.put(cli.allocator, "summary", .{ .string = summary });
 
+    const messages: []const []const u8 = if (instance_note) |note| try cli.allocator.dupe([]const u8, &.{note}) else &.{};
     return .{
         .data = .{ .object = data },
-        .messages = &.{},
+        .messages = messages,
     };
 }
 
@@ -985,7 +1012,7 @@ fn missingNode(cli: *const app_mod.App, list: *const node_tree.NodeList, field: 
     for (list.nodes) |*node| {
         if (node.instance == null) continue;
         if (node_path.len > node.path.len and std.mem.startsWith(u8, node_path, node.path) and node_path[node.path.len] == '/') {
-            const hint = try cli.allocator.print("{s} is inside the instanced scene {s}; override it with the instance_override patch op (path {s}, child {s}), which marks the instance editable", .{ node_path, node.instance_path orelse node.instance.?, node.path, node_path[node.path.len + 1 ..] });
+            const hint = try cli.allocator.print("{s} is inside the instanced scene {s} and this scene has no override of it; scene set-property --node with a value writes one, as does the instance_override patch op (path {s}, child {s}), and both mark the instance editable", .{ node_path, node.instance_path orelse node.instance.?, node.path, node_path[node.path.len + 1 ..] });
             error_details.record(.{ .field = field, .value = node_path, .hint = hint });
             return error.NodeNotFound;
         }
@@ -2975,7 +3002,7 @@ pub fn sceneCommands() spec.CommandSpec {
         .{ .long = "properties", .kind = .string, .description = "JSON object of property name to value, instead of or as well as --property/--value; where both set one property, this object wins. Numbers and booleans are JSON; a string is Variant text and carries its own quotes (\"text\": \"\\\"Score\\\"\"), and a constructor is its text with no extra quotes (\"position\": \"Vector2(3, 0)\", \"mesh\": \"ExtResource(\\\"2_rock\\\")\")" },
         .{ .long = "remove", .kind = .string, .description = "Property name whose line to take out, which puts the property back at its default; repeat for several. A null in --properties does the same. Removing a line that is not there is not an error: the name comes back under not_present", .repeatable = true },
         .{ .long = "raw-value", .kind = .flag, .description = "Write value verbatim without Variant normalization" },
-        .{ .long = "node", .kind = .string, .description = "Target node by viewport path (e.g. /root/Main/Player)" },
+        .{ .long = "node", .kind = .string, .description = "Target node by viewport path (e.g. /root/Main/Player). A path into an instance (/root/Main/HUD/Bar/Label, where HUD is an instance) writes an override of that node and marks the instance editable; with --project-root the instanced scene is read and a path it lacks is refused" },
         .{ .long = "node-name", .kind = .string, .description = "Target node section by name attribute" },
         .{ .long = "section-id", .kind = .string, .description = "Target an ext_resource or sub_resource by its id (e.g. CapsuleShape2D_abc12)" },
         .{ .long = "section-line", .kind = .integer, .description = "Target section by header line number" },
@@ -3453,7 +3480,7 @@ pub fn sceneCommands() spec.CommandSpec {
             .{
                 .name = "normalize",
                 .summary = "Repair scene-local IDs and sort ext_resource sections for save",
-                .description = "Runs Godot-compatible save preparation without editing properties. changed says whether the save changes the file, so --dry-run answers \"is this file already written the way a save writes it?\"; a dry run also returns preview_sections, the exact text of each section a save would change or add.",
+                .description = "Runs Godot-compatible save preparation without editing properties. With --project-root it also makes the two repairs every write makes, each reported in a message: a node reference missing from its node's node_paths is listed, and a section with a type that names a node an instanced scene already has is rewritten as the override of that node. changed says whether the save changes the file, so --dry-run answers \"is this file already written the way a save writes it?\"; a dry run also returns preview_sections, the exact text of each section a save would change or add.",
                 .options = &save_options,
                 .handler = sceneNormalizeHandler,
                 .positionals = &pos.file,

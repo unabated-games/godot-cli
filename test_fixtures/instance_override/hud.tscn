@@ -1,0 +1,19 @@
+[gd_scene format=3 uid="uid://c0hudfixture001"]
+
+[ext_resource type="PackedScene" uid="uid://c0iconfixture01" path="res://icon.tscn" id="1_icon"]
+[ext_resource type="Script" path="res://reader.gd" id="2_reader"]
+
+[node name="HUD" type="Control" unique_id=10]
+
+[node name="Bar" type="HBoxContainer" parent="." unique_id=20]
+
+[node name="Title" type="Label" parent="Bar" unique_id=21]
+text = "title"
+
+[node name="Label" type="Label" parent="Bar" unique_id=22]
+text = "hi"
+
+[node name="Slot" type="Control" parent="." unique_id=40]
+script = ExtResource("2_reader")
+
+[node name="Icon" parent="Slot" unique_id=30 instance=ExtResource("1_icon")]

@@ -1,0 +1,7 @@
+[gd_scene format=3 uid="uid://c0iconfixture01"]
+
+[node name="Icon" type="Control" unique_id=1]
+
+[node name="Frame" type="Panel" parent="." unique_id=2]
+
+[node name="Glyph" type="TextureRect" parent="Frame" unique_id=3]

@@ -105,6 +105,15 @@ pub fn collectNodes(allocator: std.mem.Allocator, doc: *const document.Document)
         return error.NoSceneRoot;
     };
 
+    // `parent="Root"` is read as the root, which hand-written scenes rely
+    // on, unless the root has a child of its own name: then the path means
+    // that child, as it does to Godot. A demo's Enemy/Enemy/AnimationPlayer
+    // was read as Enemy/AnimationPlayer.
+    const root_alias = for (raw_nodes.items) |node| {
+        const parent = node.parent_attr orelse continue;
+        if (std.mem.eql(u8, parent, ".") and std.mem.eql(u8, node.name, scene_root_name)) break false;
+    } else true;
+
     const nodes = try allocator.alloc(NodeInfo, raw_nodes.items.len);
     errdefer {
         for (nodes) |*node| node.deinit(allocator);
@@ -118,7 +127,7 @@ pub fn collectNodes(allocator: std.mem.Allocator, doc: *const document.Document)
             try allocator.dupe(u8, "");
         errdefer allocator.free(parent_copy);
 
-        const path = try buildNodePath(allocator, scene_root_name, raw.parent_attr, raw.name);
+        const path = try buildNodePath(allocator, scene_root_name, raw.parent_attr, raw.name, root_alias);
         errdefer allocator.free(path);
 
         const instance_id = if (raw.instance_attr) |attr| extResourceIdFromRef(attr) else null;
@@ -136,6 +145,22 @@ pub fn collectNodes(allocator: std.mem.Allocator, doc: *const document.Document)
     }
 
     return .{ .nodes = nodes };
+}
+
+/// Whether `parent="<root name>"` means the root in this scene: it does
+/// unless the root has a child of its own name.
+pub fn rootNameMeansRoot(list: *const NodeList) bool {
+    var root_name: []const u8 = "";
+    for (list.nodes) |*node| {
+        if (node.parent.len == 0) {
+            root_name = node.name;
+            break;
+        }
+    }
+    for (list.nodes) |*node| {
+        if (std.mem.eql(u8, node.parent, ".") and std.mem.eql(u8, node.name, root_name)) return false;
+    }
+    return true;
 }
 
 pub fn findByPath(list: *const NodeList, path: []const u8) ?*const NodeInfo {
@@ -200,12 +225,13 @@ fn buildNodePath(
     scene_root_name: []const u8,
     parent_attr: ?[]const u8,
     node_name: []const u8,
+    root_alias: bool,
 ) Error![]u8 {
     if (parent_attr == null) {
         return try allocator.print("/root/{s}", .{node_name});
     }
     const parent = parent_attr.?;
-    if (std.mem.eql(u8, parent, ".") or std.mem.eql(u8, parent, scene_root_name)) {
+    if (std.mem.eql(u8, parent, ".") or (root_alias and std.mem.eql(u8, parent, scene_root_name))) {
         return try allocator.print("/root/{s}/{s}", .{ scene_root_name, node_name });
     }
     return try allocator.print("/root/{s}/{s}/{s}", .{ scene_root_name, parent, node_name });

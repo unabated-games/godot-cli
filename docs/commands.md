@@ -1410,7 +1410,7 @@ godot-cli scene set-property [options] <file>
 | `--properties` | `<value>` | JSON object of property name to value, instead of or as well as --property/--value; where both set one property, this object wins. Numbers and booleans are JSON; a string is Variant text and carries its own quotes ("text": "\"Score\""), and a constructor is its text with no extra quotes ("position": "Vector2(3, 0)", "mesh": "ExtResource(\"2_rock\")") | — |
 | `--remove` | `<value>` | Property name whose line to take out, which puts the property back at its default; repeat for several. A null in --properties does the same. Removing a line that is not there is not an error: the name comes back under not_present | — |
 | `--raw-value` | — | Write value verbatim without Variant normalization | — |
-| `--node` | `<value>` | Target node by viewport path (e.g. /root/Main/Player) | — |
+| `--node` | `<value>` | Target node by viewport path (e.g. /root/Main/Player). A path into an instance (/root/Main/HUD/Bar/Label, where HUD is an instance) writes an override of that node and marks the instance editable; with --project-root the instanced scene is read and a path it lacks is refused | — |
 | `--node-name` | `<value>` | Target node section by name attribute | — |
 | `--section-id` | `<value>` | Target an ext_resource or sub_resource by its id (e.g. CapsuleShape2D_abc12) | — |
 | `--section-line` | `<n>` | Target section by header line number | — |
@@ -1430,7 +1430,7 @@ godot-cli scene set-property [options] <file>
 
 Repair scene-local IDs and sort ext_resource sections for save
 
-Runs Godot-compatible save preparation without editing properties. changed says whether the save changes the file, so --dry-run answers "is this file already written the way a save writes it?"; a dry run also returns preview_sections, the exact text of each section a save would change or add.
+Runs Godot-compatible save preparation without editing properties. With --project-root it also makes the two repairs every write makes, each reported in a message: a node reference missing from its node's node_paths is listed, and a section with a type that names a node an instanced scene already has is rewritten as the override of that node. changed says whether the save changes the file, so --dry-run answers "is this file already written the way a save writes it?"; a dry run also returns preview_sections, the exact text of each section a save would change or add.
 
 ```
 godot-cli scene normalize [options] <file>

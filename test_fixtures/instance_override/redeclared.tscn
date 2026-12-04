@@ -1,0 +1,20 @@
+[gd_scene format=3 uid="uid://c0redeclared001"]
+
+[ext_resource type="PackedScene" uid="uid://c0hudfixture001" path="res://hud.tscn" id="1_hud"]
+
+[node name="Main" type="Node2D" unique_id=100]
+
+[node name="HUD" parent="." unique_id=200 instance=ExtResource("1_hud")]
+
+[node name="After" type="Node2D" parent="." unique_id=300]
+
+[editable path="HUD"]
+
+[node name="Bar/Label" parent="HUD" type="Label" unique_id=400]
+text = "Score"
+
+[node name="Bar" parent="HUD" type="HBoxContainer" unique_id=500]
+visible = false
+
+[node name="Gone" parent="HUD/Bar"]
+visible = false

@@ -298,7 +298,7 @@ label_text = "Player"
 
 Those are the same `@export` names `catalog show` reported, which is why the agent can set them without opening the script.
 
-To reach inside the instanced scene, add `--editable` when instancing, then use `child` on the override op. Keep that for cases you would use editable children for in the editor.
+To reach inside the instanced scene, name the node by its full path in `scene set-property --node` or a `node_set` op, or use `child` on the override op. Keep that for cases you would use editable children for in the editor.
 
 ## 8. Validate, then look at the diff
 

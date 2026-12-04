@@ -1,6 +1,6 @@
 ---
 title: Instance a scene inside another scene
-description: Add a PackedScene instance, override its exported values, and use editable children, the way the Godot editor writes them.
+description: Add a PackedScene instance, override its exported values, and change the nodes inside it, the way the Godot editor writes them.
 ---
 
 # Instance and override
@@ -52,21 +52,36 @@ godot-cli scene apply scenes/main.tscn --patch override.json --project-root . --
 
 String values keep their quotes inside the JSON string, as `"\"Player\""` above, because the value is Variant text, and a Variant string carries its own quotes. `catalog show <id>` lists the export names and their types if you are not sure what an instance accepts.
 
-## Editable children
+## Change a node inside the instance
 
-To change a node inside the instanced scene, as opposed to the instance root, mark the instance editable and target the child:
+A node inside the instanced scene, as opposed to the instance root, is changed by naming its full path:
 
 ```bash
-godot-cli scene instance add scenes/main.tscn --parent /root/Main \
-  --scene res://ui/hud.tscn --name HUD --editable --project-root .
+godot-cli scene set-property scenes/main.tscn \
+  --node /root/Main/HUD/Bar/Label --property text --value '"Score"' --project-root .
 ```
+
+In a patch, `node_set` with the same path does it, or `instance_override` with `child`:
 
 ```json
 { "op": "instance_override", "path": "/root/Main/HUD", "child": "Bar/Label",
-  "type": "Label", "property": "text", "value": "\"Score\"" }
+  "property": "text", "value": "\"Score\"" }
 ```
 
-That writes an `[editable path="..."]` section, the same thing the editor writes when you tick "Editable Children". Reach for it when the alternative is a copy of the component, and prefer an `@export` on the component's root when the value is something instances legitimately vary.
+Either way the scene gains what the editor writes when you tick "Editable Children" and change the node:
+
+```
+[node name="Label" parent="HUD/Bar" parent_id_path=PackedInt32Array(200, 20) index="1" unique_id=22]
+text = "Score"
+
+[editable path="HUD"]
+```
+
+The section has no `type`. That is what makes it an override: Godot finds the node the instanced scene already has and sets the value on it. A section with a `type` is always a new node, so a scene that redeclares `Bar/Label` with one gets a second label, and the first keeps its text. `scene validate` reports that as `instance_child_redeclared`.
+
+With `--project-root`, godot-cli reads the instanced scene. A path it does not have is refused with the paths it does have, and the section carries the node's place among its siblings and its ids, as above. Without the project root the section is the least that still loads as an override, and the node is taken on trust. The same holds for an instance of an imported model such as a `.glb`, which godot-cli does not read.
+
+Reach for this when the alternative is a copy of the component, and prefer an `@export` on the component's root when the value is something instances legitimately vary. To mark an instance editable as you add it, pass `--editable` to `scene instance add`.
 
 ## Wire a signal
 

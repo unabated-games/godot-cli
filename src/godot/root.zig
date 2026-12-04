@@ -33,6 +33,7 @@ pub const export_presets = @import("export_presets.zig");
 pub const project_input = @import("project_input.zig");
 pub const project_files = @import("project_files.zig");
 pub const node_refs = @import("node_refs.zig");
+pub const instance_tree = @import("instance_tree.zig");
 pub const csharp_scan = @import("csharp_scan.zig");
 pub const project_settings = @import("project_settings.zig");
 pub const project_autoload = @import("project_autoload.zig");
