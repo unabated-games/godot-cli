@@ -712,15 +712,19 @@ test "every kept frame of a run goes back as a named picture, the last one once"
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = dir_buf[0..try tmp.dir.realPath(io, &dir_buf)];
 
+    // `in_json` is each path as an envelope carries it: a Windows path's
+    // backslashes are escaped there.
     var paths: [8][]const u8 = undefined;
-    for (&paths, 0..) |*slot, index| {
+    var in_json: [8][]const u8 = undefined;
+    for (&paths, &in_json, 0..) |*slot, *escaped, index| {
         const name = try std.fmt.allocPrint(arena, "frame_{d}.png", .{index});
         try tmp.dir.writeFile(io, .{ .sub_path = name, .data = name });
         slot.* = try std.fs.path.join(arena, &.{ dir, name });
+        escaped.* = try std.mem.replaceOwned(u8, arena, slot.*, "\\", "\\\\");
     }
 
     // A before and after pair; `frame` repeats the last of them.
-    const pair = try std.fmt.allocPrint(arena, "{{\"ok\":true,\"data\":{{\"frames_at\":[\"{s}\",\"{s}\"],\"frame\":\"{s}\"}}}}", .{ paths[0], paths[1], paths[1] });
+    const pair = try std.fmt.allocPrint(arena, "{{\"ok\":true,\"data\":{{\"frames_at\":[\"{s}\",\"{s}\"],\"frame\":\"{s}\"}}}}", .{ in_json[0], in_json[1], in_json[1] });
     const two = try frameImages(arena, pair);
     try std.testing.expectEqual(@as(usize, 2), two.len);
     try std.testing.expectEqualStrings(paths[0], two[0].path);
@@ -735,7 +739,7 @@ test "every kept frame of a run goes back as a named picture, the last one once"
     try std.testing.expectEqualStrings("image/png", content[4].object.get("mimeType").?.string);
 
     // One picture needs no name.
-    const single = try std.fmt.allocPrint(arena, "{{\"ok\":true,\"data\":{{\"frame\":\"{s}\"}}}}", .{paths[2]});
+    const single = try std.fmt.allocPrint(arena, "{{\"ok\":true,\"data\":{{\"frame\":\"{s}\"}}}}", .{in_json[2]});
     const one = try frameImages(arena, single);
     try std.testing.expectEqual(@as(usize, 1), one.len);
     try std.testing.expectEqual(@as(usize, 2), (try callResult(arena, single, false, one)).object.get("content").?.array.items.len);
@@ -743,7 +747,7 @@ test "every kept frame of a run goes back as a named picture, the last one once"
     // More than the limit: the first six, and the rest stay paths.
     var many: std.ArrayList(u8) = .empty;
     try many.appendSlice(arena, "{\"ok\":true,\"data\":{\"frames_at\":[");
-    for (paths, 0..) |path, index| {
+    for (in_json, 0..) |path, index| {
         if (index != 0) try many.append(arena, ',');
         try many.print(arena, "\"{s}\"", .{path});
     }
