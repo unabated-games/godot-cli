@@ -63,7 +63,7 @@ _godot_cli_children() {
             echo "list get set apply validate"
             ;;
         'project autoload')
-            echo "list apply validate"
+            echo "list apply remove validate"
             ;;
         'project plugins')
             echo "list enable disable apply validate"
@@ -188,7 +188,7 @@ _godot_cli_options() {
             echo "--project-root"
             ;;
         'scene set-property')
-            echo "--property --value --properties --remove --raw-value --node --node-name --section-id --section-line --section --project-root --resource-path --no-prepare-save --output --dry-run --snapshot --id-session --no-id-session --godot-save-format --normalize-properties"
+            echo "--property --value --properties --remove --raw-value --node --no-editable --node-name --section-id --section-line --section --project-root --resource-path --no-prepare-save --output --dry-run --snapshot --id-session --no-id-session --godot-save-format --normalize-properties"
             ;;
         'scene normalize')
             echo "--project-root --resource-path --no-prepare-save --output --dry-run --snapshot --id-session --no-id-session --godot-save-format --normalize-properties"
@@ -281,13 +281,13 @@ _godot_cli_options() {
             echo "--project-root --godot --output --no-import --no-build"
             ;;
         'project run')
-            echo "--project-root --godot --scene --frames --resolution --capture-dir --no-import --keep-frames --headless --user-arg --press --key --hover --click --type --focus --no-auto-camera --keep-cursor --frame-at --log-lines"
+            echo "--project-root --godot --scene --frames --resolution --capture-dir --no-import --keep-frames --headless --user-arg --press --key --hover --click --type --focus --no-auto-camera --keep-cursor --frame-at --read --expect --log-lines"
             ;;
         'project show')
             echo "--project-root"
             ;;
         'project validate')
-            echo "--project-root"
+            echo "--project-root --no-scenes"
             ;;
         'project move')
             echo "--rename-ids --godot --import --from --to --dry-run --project-root"
@@ -324,6 +324,9 @@ _godot_cli_options() {
             ;;
         'project autoload apply')
             echo "--project-root --intent --intent-json --file --dry-run"
+            ;;
+        'project autoload remove')
+            echo "--project-root --dry-run"
             ;;
         'project autoload validate')
             echo "--project-root"
@@ -483,6 +486,7 @@ _godot_cli_takes_args() {
         'project settings validate') return 0 ;;
         'project autoload list') return 0 ;;
         'project autoload apply') return 0 ;;
+        'project autoload remove') return 0 ;;
         'project autoload validate') return 0 ;;
         'project plugins list') return 0 ;;
         'project plugins enable') return 0 ;;

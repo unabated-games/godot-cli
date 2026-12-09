@@ -218,11 +218,12 @@ godot-cli project settings get --project-root . --section application --key run/
 }
 ```
 
-Set `"replace_all": true` to remove autoloads not listed in the intent (use sparingly).
+Set `"replace_all": true` to remove autoloads not listed in the intent (use sparingly). To take out one and leave the rest, name it: `project autoload remove GameState`, or `"remove": ["GameState"]` in the intent, with or without `autoloads`.
 
 ```bash
 godot-cli project autoload list --project-root . --json
 godot-cli project autoload apply --project-root . --intent intents/autoload_game_state.json --json
+godot-cli project autoload remove GameState --project-root . --json
 ```
 
 ---
@@ -661,9 +662,9 @@ Every `properties` value, `node_set` value, and `instance_override` value is God
 
 `scene validate` checks the value against the property's type on the node's class, so `visible = Vector2(1, 2)` or `text = 5` is an error (`property_type_mismatch`) rather than something Godot silently coerces and only the frame reveals. It checks connections the same way: a signal the emitter's class does not emit is `unknown_signal`. With `--project-root` it also reads a scripted node's script (and the scripts it extends) and an instanced scene's root, so a misspelled export is `unknown_property`, and a theme override the class has no item for is `unknown_theme_override`; each suggests the name meant. All of these are conservative: a class the table does not carry, `metadata/*`, and a script it cannot read (C#, one with `_set` or `_get_property_list`) are left alone, so a correct scene is never flagged.
 
-Place a 3D node with `transform`: `"transform": "Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0, 0)"` puts it at (6, 0, 0). The first nine numbers are the basis row by row, so the first three are its first row, and the last three are the position; that is the order Godot writes (`m3.rows[i][j]` in `variant_parser.cpp`), and it matters as soon as the node is rotated. The `camera_3d` and `place_3d` recipes work the matrix out for you: give `position` and `look_at` as points (`[x, y, z]` or `"Vector3(x, y, z)"`), and the node's -Z faces the point, as `Node3D.look_at` turns it. A 3D node never saves `position`, `rotation` or `scale`: Godot loads them, then writes `transform` in their place on its next save, so `scene validate` warns `property_not_stored` for them. A `Node2D` is the other way round: it stores `position`, `rotation` and `scale`, and no `transform`.
+Place a 3D node with `transform`: `"transform": "Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0, 0)"` puts it at (6, 0, 0). The first nine numbers are the basis row by row, so the first three are its first row, and the last three are the position; that is the order Godot writes (`m3.rows[i][j]` in `variant_parser.cpp`), and it matters as soon as the node is rotated. The `camera_3d` and `place_3d` recipes work the matrix out for you: give `position` and `look_at` as points (`[x, y, z]` or `"Vector3(x, y, z)"`), and the node's -Z faces the point, as `Node3D.look_at` turns it. A 3D node never saves `position`, `rotation` or `scale`: Godot loads them, then writes `transform` in their place on its next save. A godot-cli write does the same: `position`, `rotation`, `rotation_degrees` and `scale` on a 3D node are folded into the one `transform` line, and the result says so. Only the nodes the write places are folded; a line the file already had stays until `scene normalize`, which folds them all. On an instance, or a node inside one, the fold starts from the placement the instanced scene gives the node, so `scale` alone keeps where that scene put it; a model's node starts from the transform its import gives it. Where a fold is not certain (a `quaternion`, `basis` or `rotation_order` beside them, a mirrored basis) the lines are left, and `scene validate` warns `property_not_stored`. A `Node2D` is the other way round: it stores `position`, `rotation` and `scale`, and no `transform`.
 
-A node reference, an export typed as a node such as `@export var target: Button` or `[Export] public Button Target`, is set as a NodePath relative to the node that holds it: `"target": "NodePath(\"../HUD/Start\")"`, and `"[NodePath(\"../A\"), NodePath(\"../B\")]"` for an array of them. Godot resolves it to the node only when the node's header lists the property in `node_paths`. With a project root every write adds that entry from what the script declares and reports it in a note; without one nothing can read the script, the entry is not written, and the variable is null at run time. `scene validate` reports a reference the header does not list as `node_reference_unlisted`.
+A node reference, an export typed as a node such as `@export var target: Button` or `[Export] public Button Target`, is set as a NodePath relative to the node that holds it: `"target": "NodePath(\"../HUD/Start\")"`, and `"[NodePath(\"../A\"), NodePath(\"../B\")]"` for an array of them. Godot resolves it to the node only when the node's header lists the property in `node_paths`. With a project root every write adds that entry from what the script declares and reports it in a note; without one nothing can read the script, the entry is not written, and the variable is null at run time. `scene validate` reports a reference the header does not list as `node_reference_unlisted`. A node with a unique name can be given as `NodePath(\"%Name\")`, which `scene validate` looks up among the unique names the scene owns. A path from `/root` does not work here: Godot follows the reference while it builds the scene, before the scene is in the tree, so the variable is null, and `scene validate` fails it as `node_reference_absolute_path`.
 
 To take a property line out, which puts the property back at its default, give `null`: `{ "op": "node_set", "path": "/root/Main/HUD", "property": "target", "value": null }`, or a `null` inside a `properties` object. On the command line, `scene set-property main.tscn --node /root/Main/HUD --remove target`.
 
@@ -677,7 +678,7 @@ A missing required field fails the same way with `"kind": "missing_field"` and t
 | `node_remove` | `path` | Optional `recursive`: true |
 | `node_rename` | `path`, `name` | |
 | `node_reparent` | `path`, `parent` | Viewport path for new parent. Optional `index` places it among the new parent's children as `move_child` counts (0 first, -1 last); the same parent with an `index` reorders it |
-| `node_set` | `path`, `property`, `value` | Or one `properties` object instead of the pair, as `node_add` takes. A `null` value removes the line |
+| `node_set` | `path`, `property`, `value` | Or one `properties` object instead of the pair, as `node_add` takes. A `null` value removes the line. Optional `editable`: false, for a path into an instance |
 | `ext_add` | `type`, `path` | Optional `id_hint` → id `{Type}_{hint}` (e.g. `Texture2D_icon`) |
 | `ext_remove` | `id` | Fails if resource is referenced |
 | `sub_add` | `type` | Optional `id_hint` → id `{Type}_{hint}`; optional `properties` |
@@ -804,13 +805,15 @@ Theme entries are `Type/category/name` properties on the resource: `Button/style
 
 ## Move or rename a file
 
-Never `mv` a script, scene, or texture by hand; the `res://` paths in every scene that uses it go stale. One command moves the file with its `.uid` sidecar and repoints every scene, resource, manifest, and `project.godot` setting:
+Never `mv` a script, scene, or texture by hand; the `res://` paths in every scene that uses it go stale. One command moves the file with its `.uid` sidecar and repoints every scene, resource, manifest, and `project.godot` setting, and every script that names the path whole in a string, such as a `preload` or `load`, a path a script gives from its own folder included. It also rewrites the moved files' entries in Godot's uid cache, so the project validates and runs straight after:
 
 ```bash
 godot-cli project move --project-root . --from scripts/player.gd --to scripts/hero.gd
 ```
 
-`--dry-run` lists what would change. Nodes inside an instanced scene are not in the parent file until it overrides them. To change one, name it by its full path: `set-property --node /root/Main/HUD/Bar/Label`, the `node_set` op with that `path`, or `instance_override` with `child`. Each writes the override section the editor writes and marks the instance editable. `--remove` on such a path takes a line out of an override that exists and makes nothing when there is none.
+`--dry-run` lists what would change. Nodes inside an instanced scene are not in the parent file until it overrides them. To change one, name it by its full path: `set-property --node /root/Main/HUD/Bar/Label`, the `node_set` op with that `path`, or `instance_override` with `child`. Each writes the override section the editor writes and marks the instance editable. The editor needs that mark to show the node, and its save drops an override without it; the game does not, so `--no-editable` (or `"editable": false` on the op) leaves the mark off for a scene the editor will not save. `--remove` on such a path takes a line out of an override that exists and makes nothing when there is none.
+
+A node can be added under a node an instance brought as well: `scene node add --parent /root/Main/HUD/Bar --name Lives --type Label`, or `node_add` and `instance_add` with that `parent`. It is written with the parent's path, the ids that lead to it and its place among the instance's own children (`--index` or `index` to choose), and a name the instance already has there is refused as `duplicate_node_name`. An imported model such as a `.glb` works the same once `project import` has run, since its nodes are read from the scene the import makes; before that the node is taken on trust and the message says so.
 
 
 ## Common follow-ups

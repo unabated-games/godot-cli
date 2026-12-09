@@ -336,38 +336,70 @@ fn callTool(state: *State, arena: std.mem.Allocator, params: ?std.json.ObjectMap
         .environ = state.environ,
     };
     const outcome = try tools.call(arena, &app, tool, argv);
-    const image = if (std.mem.eql(u8, tool.name, "project_run")) try frameImage(arena, outcome.envelope) else null;
-    return .{ .result = try callResult(arena, outcome.envelope, outcome.is_error, image) };
+    const images: []const FrameImage = if (std.mem.eql(u8, tool.name, "project_run")) try frameImages(arena, outcome.envelope) else &.{};
+    return .{ .result = try callResult(arena, outcome.envelope, outcome.is_error, images) };
 }
 
-/// The captured frame from a project_run envelope as a base64 PNG, so a
-/// client with no file access still sees what the game drew.
-fn frameImage(arena: std.mem.Allocator, envelope: []const u8) !?[]const u8 {
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, envelope, .{}) catch return null;
-    if (parsed != .object) return null;
-    const data = parsed.object.get("data") orelse return null;
-    if (data != .object) return null;
-    const frame = data.object.get("frame") orelse return null;
-    if (frame != .string or !std.mem.endsWith(u8, frame.string, ".png")) return null;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(std.Io.Threaded.global_single_threaded.io(), frame.string, arena, .limited(8 * 1024 * 1024)) catch return null;
+const FrameImage = struct { path: []const u8, base64: []const u8 };
+
+/// More than this many and the rest stay as paths: each is a whole PNG in
+/// the reply.
+const max_frame_images = 6;
+
+/// The frames a project_run kept, as base64 PNGs, so a client with no file
+/// access still sees what the game drew: each `--frame-at` frame in the
+/// order asked for, then the last frame. A before-and-after pair used to
+/// come back as one picture and a path.
+fn frameImages(arena: std.mem.Allocator, envelope: []const u8) ![]const FrameImage {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, envelope, .{}) catch return &.{};
+    if (parsed != .object) return &.{};
+    const data = parsed.object.get("data") orelse return &.{};
+    if (data != .object) return &.{};
+
+    var paths: std.ArrayList([]const u8) = .empty;
+    if (data.object.get("frames_at")) |kept| if (kept == .array) {
+        for (kept.array.items) |item| if (item == .string) try paths.append(arena, item.string);
+    };
+    if (data.object.get("frame")) |frame| if (frame == .string) try paths.append(arena, frame.string);
+
+    var images: std.ArrayList(FrameImage) = .empty;
     const encoder = std.base64.standard.Encoder;
-    const out = try arena.alloc(u8, encoder.calcSize(bytes.len));
-    return encoder.encode(out, bytes);
+    for (paths.items, 0..) |path, i| {
+        if (images.items.len == max_frame_images) break;
+        if (!std.mem.endsWith(u8, path, ".png")) continue;
+        var seen = false;
+        for (paths.items[0..i]) |earlier| {
+            if (std.mem.eql(u8, earlier, path)) seen = true;
+        }
+        if (seen) continue;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(std.Io.Threaded.global_single_threaded.io(), path, arena, .limited(8 * 1024 * 1024)) catch continue;
+        const out = try arena.alloc(u8, encoder.calcSize(bytes.len));
+        try images.append(arena, .{ .path = path, .base64 = encoder.encode(out, bytes) });
+    }
+    return images.items;
 }
 
 /// The envelope goes out twice: as the text block every client shows the
 /// model, and parsed as `structuredContent` for clients that read it. Parsing
 /// our own output guarantees the two cannot disagree.
-fn callResult(arena: std.mem.Allocator, envelope: []const u8, is_error: bool, image_base64: ?[]const u8) !std.json.Value {
+fn callResult(arena: std.mem.Allocator, envelope: []const u8, is_error: bool, images: []const FrameImage) !std.json.Value {
     var text_block: std.json.ObjectMap = .{};
     try text_block.put(arena, "type", .{ .string = "text" });
     try text_block.put(arena, "text", .{ .string = envelope });
     var content: std.json.Array = .init(arena);
     try content.append(.{ .object = text_block });
-    if (image_base64) |encoded| {
+    for (images) |image| {
+        // With several pictures, each is named, so "before" and "after" are
+        // not told apart by their order alone.
+        if (images.len > 1) {
+            var label: std.json.ObjectMap = .{};
+            try label.put(arena, "type", .{ .string = "text" });
+            try label.put(arena, "text", .{ .string = image.path });
+            try content.append(.{ .object = label });
+        }
         var image_block: std.json.ObjectMap = .{};
         try image_block.put(arena, "type", .{ .string = "image" });
-        try image_block.put(arena, "data", .{ .string = encoded });
+        try image_block.put(arena, "data", .{ .string = image.base64 });
         try image_block.put(arena, "mimeType", .{ .string = "image/png" });
         try content.append(.{ .object = image_block });
     }
@@ -668,4 +700,56 @@ test "responses are one line each with the id echoed" {
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, written, "\n"));
     try std.testing.expect(std.mem.indexOf(u8, written, "\"id\":\"abc\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "-32700") != null);
+}
+
+test "every kept frame of a run goes back as a named picture, the last one once" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(io, &dir_buf)];
+
+    var paths: [8][]const u8 = undefined;
+    for (&paths, 0..) |*slot, index| {
+        const name = try std.fmt.allocPrint(arena, "frame_{d}.png", .{index});
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = name });
+        slot.* = try std.fs.path.join(arena, &.{ dir, name });
+    }
+
+    // A before and after pair; `frame` repeats the last of them.
+    const pair = try std.fmt.allocPrint(arena, "{{\"ok\":true,\"data\":{{\"frames_at\":[\"{s}\",\"{s}\"],\"frame\":\"{s}\"}}}}", .{ paths[0], paths[1], paths[1] });
+    const two = try frameImages(arena, pair);
+    try std.testing.expectEqual(@as(usize, 2), two.len);
+    try std.testing.expectEqualStrings(paths[0], two[0].path);
+    try std.testing.expectEqualStrings(paths[1], two[1].path);
+    const result = try callResult(arena, pair, false, two);
+    const content = result.object.get("content").?.array.items;
+    // The envelope, then a name and a picture for each frame.
+    try std.testing.expectEqual(@as(usize, 5), content.len);
+    try std.testing.expectEqualStrings(paths[0], content[1].object.get("text").?.string);
+    try std.testing.expectEqualStrings("image", content[2].object.get("type").?.string);
+    try std.testing.expectEqualStrings(paths[1], content[3].object.get("text").?.string);
+    try std.testing.expectEqualStrings("image/png", content[4].object.get("mimeType").?.string);
+
+    // One picture needs no name.
+    const single = try std.fmt.allocPrint(arena, "{{\"ok\":true,\"data\":{{\"frame\":\"{s}\"}}}}", .{paths[2]});
+    const one = try frameImages(arena, single);
+    try std.testing.expectEqual(@as(usize, 1), one.len);
+    try std.testing.expectEqual(@as(usize, 2), (try callResult(arena, single, false, one)).object.get("content").?.array.items.len);
+
+    // More than the limit: the first six, and the rest stay paths.
+    var many: std.ArrayList(u8) = .empty;
+    try many.appendSlice(arena, "{\"ok\":true,\"data\":{\"frames_at\":[");
+    for (paths, 0..) |path, index| {
+        if (index != 0) try many.append(arena, ',');
+        try many.print(arena, "\"{s}\"", .{path});
+    }
+    try many.appendSlice(arena, "]}}");
+    try std.testing.expectEqual(@as(usize, max_frame_images), (try frameImages(arena, many.items)).len);
+
+    // A frame that was never written is left out, not an error.
+    try std.testing.expectEqual(@as(usize, 0), (try frameImages(arena, "{\"ok\":true,\"data\":{\"frame\":\"/nowhere/frame.png\"}}")).len);
 }

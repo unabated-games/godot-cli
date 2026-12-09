@@ -1,0 +1,7 @@
+[gd_scene format=3 uid="uid://b0menu0scene00"]
+
+[ext_resource type="PackedScene" uid="uid://b0renamed0scene" path="res://levels/first.tscn" id="1_lvl"]
+
+[node name="Menu" type="Control"]
+
+[node name="Preview" parent="." instance=ExtResource("1_lvl")]

@@ -53,9 +53,9 @@ Work from the Godot project root (`project.godot`). Pass `--json` on every comma
 - [ ] scene describe <scene> --project-root . --json (tree with properties, connections, refs, scripts)
 - [ ] catalog list --project-root . --json (when adding UI or level structure)
 - [ ] edit with scene commands, an intent, or a batch, always with --project-root .
-- [ ] scene validate <scene> --project-root . --json
-- [ ] godot-cli project run --project-root . --json (imports, runs 60 frames, fails on any ERROR line)
-- [ ] read data.frame (the last PNG) and data.errors
+- [ ] scene validate <scene> --project-root . --json (project validate checks every scene and every file reference at once)
+- [ ] godot-cli project run --project-root . --json (imports, runs 60 frames, fails on any ERROR line; --expect asserts a value in the running game)
+- [ ] read data.frame (the last PNG), data.errors and data.warning_count
 ```
 
 ## Command cheat sheet
@@ -77,8 +77,12 @@ godot-cli project input apply --project-root . --intent-json '{"actions":[{"name
 godot-cli project move --project-root . --from scripts/player.gd --to scripts/hero.gd --import --rename-ids
 godot-cli batch --file workflow.json --json
 godot-cli project run --project-root . --frames 30 --click /root/Main/HUD/Play@20 --json   # click a node; the cursor then leaves it, so the frame shows the normal style (--keep-cursor holds the hover style)
+godot-cli project run --project-root . --headless --expect '/root/Main/HUD/Score:text=Score: 0' --json   # the run fails unless the game holds that value
 godot-cli scene validate scenes/main.tscn --project-root . --json
+godot-cli project validate --project-root . --json   # every scene and every reference to a missing file; each message names its fix command
 ```
+
+A 3D node stores one `transform` line: set `position`, `rotation_degrees` or `scale` and godot-cli writes that line, as the editor would.
 
 Recipes: `player_2d`, `static_body_2d`, `camera_2d`, `ui_panel`, `tilemap_layer`, `audio_player`, `instance_catalog`, `catalog_button`, `connect`, `assign_ext`, `instance_override`, `node_set`, `add_node`. Patch ops and their fields: `agent_scene_authoring.md`.
 

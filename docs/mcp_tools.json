@@ -1,6 +1,6 @@
 {
   "name": "godot-cli",
-  "version": "0.31.1",
+  "version": "0.32.0",
   "description": "Godot .tscn/.tres load, validate, edit, and save tooling for scripts and MCP agents.",
   "binary": "godot-cli",
   "server": {
@@ -232,7 +232,7 @@
       "options": [
         "--project-root"
       ],
-      "description": "Everything about a scene in one call: nodes with their properties, instanced nodes resolved to the class they really are, connections, external references with whether they resolve, and the scripts attached. Replaces the node list, inspect, connection list, refs and node get calls otherwise needed to learn a scene.",
+      "description": "Everything about a scene in one call: nodes with their properties, instanced nodes resolved to the class they really are, an override of a node inside an instance marked override with that node's class, a section that is a second node where an override was meant marked redeclared, connections, external references with whether they resolve, and the scripts attached. Replaces the node list, inspect, connection list, refs and node get calls otherwise needed to learn a scene.",
       "json_request": {
         "argv": [
           "scene",
@@ -466,7 +466,7 @@
         "--project-root",
         "--dry-run"
       ],
-      "description": "Add a child node under a viewport parent path (e.g. /root/Main).",
+      "description": "Add a child node under a viewport parent path (e.g. /root/Main). The parent may be a node an instanced scene or an imported model brought (/root/Main/HUD/Bar): the node is written with that parent's path, ids and its place among the instance's children, and a name the instance already has there is refused.",
       "json_request": {
         "argv": [
           "scene",
@@ -1688,7 +1688,7 @@
       "options": [
         "--section"
       ],
-      "description": "List scalar project settings (application, display, layer_names, …).",
+      "description": "List scalar project settings (application, display, layer_names, \u2026).",
       "json_request": {
         "argv": [
           "project",
@@ -1828,6 +1828,31 @@
           "project",
           "autoload",
           "list",
+          "--project-root",
+          ".",
+          "--json"
+        ]
+      }
+    },
+    {
+      "name": "project_autoload_remove",
+      "argv": [
+        "project",
+        "autoload",
+        "remove",
+        "<names...>",
+        "--project-root",
+        "<path>"
+      ],
+      "options": [
+        "--dry-run"
+      ],
+      "json_request": {
+        "argv": [
+          "project",
+          "autoload",
+          "remove",
+          "GameState",
           "--project-root",
           ".",
           "--json"
@@ -2393,7 +2418,7 @@
         "--scene",
         "<res://path>"
       ],
-      "description": "Import, run the game for a few frames, and return the last frame, the log, and the error lines; fails when the log holds an error. A 3D scene with no camera is framed by a temporary one (--no-auto-camera to turn it off).",
+      "description": "Import, run the game for a few frames, and return the last frame, the log, and the error lines; fails when the log holds an error. --expect '<node>:<property>[@frame]=<value>' fails the run when the running tree holds something else, and --read <node>[:<property>][@frame] returns the value, or the node's class and children; both work headless. A method with no arguments is called by writing its (), as in :get_child_count()=2, and <node>=absent asserts that a node is gone. A 3D scene with no camera is framed by a temporary one (--no-auto-camera to turn it off).",
       "json_request": {
         "argv": [
           "project",
@@ -2401,10 +2426,25 @@
           "--project-root",
           ".",
           "--frames",
-          "60",
+          "40",
+          "--click",
+          "/root/Main/HUD/PlayButton@20",
+          "--expect",
+          "/root/Main/HUD/Score:text@30=Score: 1",
           "--json"
         ]
-      }
+      },
+      "options": [
+        "--read",
+        "--expect",
+        "--frame-at",
+        "--click",
+        "--press",
+        "--key",
+        "--type",
+        "--headless",
+        "--no-import"
+      ]
     },
     {
       "name": "project_show",
@@ -2433,7 +2473,7 @@
         "--project-root",
         "<path>"
       ],
-      "description": "Find every reference to a file that is not in the project, in project.godot, scenes, resources and scripts, without starting Godot. Exits 1 on an error; data.missing_files lists each missing path once.",
+      "description": "Find every reference to a file that is not in the project, in project.godot, scenes, resources and scripts, and run scene validate on every scene (data.scene_issues, each with file and line; --no-scenes skips it), without starting Godot. Exits 1 on an error; data.missing_files lists each missing path once, and found_at says where a moved file went when the project shows it. Also warns of an .import file that still names its asset's old path. A path that is gone while its uid still finds the file is a warning, stale_reference_path, since Godot loads it.",
       "json_request": {
         "argv": [
           "project",
@@ -2471,7 +2511,8 @@
           "res://scripts/hero.gd",
           "--json"
         ]
-      }
+      },
+      "description": "Move or rename a file, or a folder, and repoint every reference to it: scenes, resources, project.godot, and the preload/load paths and other whole-path strings in scripts, paths a script gives from its own folder included. Godot's uid cache is updated, so no import is needed afterwards."
     },
     {
       "name": "project_apply",

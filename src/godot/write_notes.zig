@@ -21,6 +21,18 @@ pub fn add(allocator: std.mem.Allocator, note: []const u8) !void {
     try pending.append(pending_allocator.?, note);
 }
 
+/// Add `suffix` to the first pending note that starts with `prefix`.
+/// Returns whether there was one.
+pub fn amend(prefix: []const u8, suffix: []const u8) !bool {
+    const allocator = pending_allocator orelse return false;
+    for (pending.items) |*note| {
+        if (!std.mem.startsWith(u8, note.*, prefix)) continue;
+        note.* = try std.mem.concat(allocator, u8, &.{ note.*, suffix });
+        return true;
+    }
+    return false;
+}
+
 /// The notes recorded since the last reset, cleared.
 pub fn take() []const []const u8 {
     const items = pending.items;

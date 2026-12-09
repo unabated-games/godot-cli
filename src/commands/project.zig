@@ -15,6 +15,11 @@ const project_unified = @import("../godot/project_unified.zig");
 const project_move = @import("../godot/project_move.zig");
 const project_files = @import("../godot/project_files.zig");
 const project_config = @import("../godot/project_config.zig");
+const scene_document = @import("../godot/text_format/document.zig");
+const id_validate = @import("../godot/id_validate.zig");
+const id_session = @import("../godot/id_session.zig");
+const uid_cache = @import("../godot/uid_cache.zig");
+const git_renames = @import("../godot/git_renames.zig");
 const scene_cmd = @import("scene.zig");
 const project_export = @import("project_export.zig");
 const pos = @import("positionals.zig");
@@ -94,6 +99,17 @@ fn runDataCommon(cli: *const app_mod.App, data: *std.json.ObjectMap, run: godot_
     for (run.errors) |line| try errors.append(.{ .string = line });
     try data.put(cli.allocator, "error_count", .{ .integer = @intCast(run.errors.len) });
     try data.put(cli.allocator, "errors", .{ .array = errors });
+    // A warning does not fail a run, so it is easy to miss in the log's
+    // tail. The count is always sent: a field that is not there reads as
+    // "not checked" as easily as "none".
+    var warning_count: usize = 0;
+    var warnings: std.json.Array = .init(cli.allocator);
+    for (run.warnings) |line| {
+        try warnings.append(.{ .string = line });
+        if (godot_run.isWarningLine(line)) warning_count += 1;
+    }
+    try data.put(cli.allocator, "warning_count", .{ .integer = @intCast(warning_count) });
+    if (run.warnings.len != 0) try data.put(cli.allocator, "warnings", .{ .array = warnings });
     if (run.stderr_tail.len != 0) try data.put(cli.allocator, "stderr_tail", .{ .string = run.stderr_tail });
     try data.put(cli.allocator, "duration_ms", .{ .integer = run.duration_ms });
 }
@@ -104,6 +120,9 @@ fn importHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
     const godot = try godot_run.locateGodot(cli.allocator, cli.io, cli.environ, inv.getOption("godot"));
     const started = std.Io.Clock.Timestamp.now(cli.io, .real);
     const outcome = try godot_run.runProcess(cli.allocator, cli.environ, root, &.{ godot, "--headless", "--path", ".", "--import", "--quit" });
+    // The import is when Godot's own caches catch up with the files, so
+    // godot-cli's does too: entries for files moved or deleted by hand go.
+    const id_cache_pruned = id_session.tidyProjectCache(cli.allocator, cli.io, root, &.{});
     const code: ?u8 = switch (outcome.term) {
         .exited => |c| c,
         else => null,
@@ -112,6 +131,7 @@ fn importHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
     try data.put(cli.allocator, "godot", .{ .string = godot });
     if (code) |c| try data.put(cli.allocator, "exit", .{ .integer = c });
     try data.put(cli.allocator, "duration_ms", .{ .integer = started.durationTo(.now(cli.io, .real)).raw.toMilliseconds() });
+    if (id_cache_pruned != 0) try data.put(cli.allocator, "id_cache_pruned", .{ .integer = @intCast(id_cache_pruned) });
     const ok = code != null and code.? == 0;
     try data.put(cli.allocator, "summary", .{ .string = if (ok) "imported project resources" else "godot import exited with an error" });
     if (!ok) try data.put(cli.allocator, "stderr_tail", .{ .string = outcome.stderr });
@@ -393,6 +413,26 @@ fn runHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
         try focuses.append(cli.allocator, entry);
     }
 
+    var reads: std.ArrayList(godot_run.Read) = .empty;
+    for (try inv.getOptionAll(cli.allocator, "read")) |text| {
+        const entry = godot_run.parseRead(text) orelse {
+            error_details.record(.{ .field = "read", .value = text, .hint = "write <node path>:<property>, with @<frame> after it to read on a frame other than the last, e.g. /root/Main/Score:text or /root/Main/Player:position:x@30; a method that takes no arguments is called by writing its (), e.g. /root/Main/Enemies:get_child_count(); a node path alone reads its class and its children's names" });
+            return error.InvalidPropertyValue;
+        };
+        try reads.append(cli.allocator, entry);
+    }
+    for (try inv.getOptionAll(cli.allocator, "expect")) |text| {
+        const entry = godot_run.parseExpect(text) orelse {
+            error_details.record(.{ .field = "expect", .value = text, .hint = "write <node path>:<property><op><value>, with @<frame> before the operator to check on a frame other than the last; the operators are =, !=, <, <=, > and >=, e.g. \"/root/Main/Score:text@30=Score: 1\", \"/root/Main/Player:position:x>100\" or /root/Main:target!=null; a method that takes no arguments is called by writing its (), e.g. \"/root/Main/Enemies:get_child_count()=2\"; a node with no property takes only =absent or =present, e.g. /root/LegacyAudio=absent" });
+            return error.InvalidPropertyValue;
+        };
+        try reads.append(cli.allocator, entry);
+    }
+    for (reads.items) |entry| if (entry.frame > frames) {
+        error_details.record(.{ .field = if (entry.op.len == 0) "read" else "expect", .value = try cli.allocator.print("{s}{s}{s}@{d}", .{ entry.node_path, if (entry.property.len == 0) "" else ":", entry.property, entry.frame }), .hint = try cli.allocator.print("frame {d} is after the run's last frame, {d}; raise --frames or read on an earlier frame", .{ entry.frame, frames }) });
+        return error.InvalidPropertyValue;
+    };
+
     var main_scene: ?[]const u8 = null;
     var project_resolution: ?[]const u8 = null;
     // A frame means one physics step, so a project that ticks at 30 counts
@@ -455,8 +495,77 @@ fn runHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
         .auto_camera = auto_camera,
         .main_scene = main_scene,
         .frames_at = frames_at.items,
+        .reads = reads.items,
         .log_lines = if (inv.getOption("log-lines")) |text| (std.fmt.parseInt(usize, text, 10) catch return error.InvalidValue) else 40,
     });
+
+    // The run reports what Godot did, and Godot loads some scenes that are
+    // wrong without a word: a node reference its header does not list, a
+    // section that adds a second node where an override was meant. scene
+    // validate knows those, so the run says when a scene it loads fails it.
+    // The scenes it instances, and the ones its scripts name whole in a
+    // string, such as a preload, are looked at too, since the run loads them.
+    var validate_kinds: std.ArrayList([]const u8) = .empty;
+    var validate_errors: usize = 0;
+    var validate_scenes: std.ArrayList(struct { scene: []const u8, errors: usize }) = .empty;
+    {
+        // Read as scene validate reads them, and after the run, so the uid
+        // cache is the one the run's import left.
+        var validate_ctx: id_validate.ValidateContext = .{ .project_root = root, .io = cli.io };
+        var run_cache: ?uid_cache.Cache = uid_cache.loadFromFile(cli.allocator, cli.io, try std.fs.path.join(cli.allocator, &.{ root, ".godot", "uid_cache.bin" })) catch null;
+        if (run_cache) |*loaded_cache| validate_ctx.cache = loaded_cache;
+        validate_ctx.project_name = project_config.readProjectName(cli.allocator, cli.io, root) catch null;
+        const scene_arg = inv.getOption("scene") orelse main_scene.?;
+        const first = if (std.mem.startsWith(u8, scene_arg, "res://")) scene_arg["res://".len..] else std.mem.trimStart(u8, scene_arg, "./");
+        var queue: std.ArrayList([]const u8) = .empty;
+        try queue.append(cli.allocator, first);
+        var visited: usize = 0;
+        while (visited < queue.items.len and visited < 64) : (visited += 1) {
+            const relative = queue.items[visited];
+            if (!std.mem.endsWith(u8, relative, ".tscn")) continue;
+            const scene_file = try std.fs.path.join(cli.allocator, &.{ root, relative });
+            const scene_doc = scene_document.parseFile(cli.allocator, cli.io, scene_file) catch continue;
+            var scene_ctx = validate_ctx;
+            scene_ctx.file_bytes = std.Io.Dir.cwd().readFileAlloc(cli.io, scene_file, cli.allocator, .unlimited) catch null;
+            if (scene_ctx.project_name != null) scene_ctx.resource_path = try cli.allocator.print("res://{s}", .{relative});
+            if (id_validate.validateDocument(cli.allocator, &scene_doc, scene_ctx)) |report| {
+                var here: usize = 0;
+                for (report.issues.items) |issue| {
+                    if (issue.severity != .err) continue;
+                    here += 1;
+                    var seen = false;
+                    for (validate_kinds.items) |kind| {
+                        if (std.mem.eql(u8, kind, issue.kind)) seen = true;
+                    }
+                    if (!seen) try validate_kinds.append(cli.allocator, issue.kind);
+                }
+                validate_errors += here;
+                if (here != 0) try validate_scenes.append(cli.allocator, .{ .scene = try cli.allocator.print("res://{s}", .{relative}), .errors = here });
+            } else |_| {}
+            for (scene_doc.sections.items) |*section| {
+                if (!std.mem.eql(u8, section.header.name, "ext_resource")) continue;
+                const path = section.header.getString("path") orelse continue;
+                if (!std.mem.startsWith(u8, path, "res://")) continue;
+                if (std.mem.endsWith(u8, path, ".tscn")) {
+                    try queueScene(cli.allocator, &queue, path["res://".len..]);
+                } else if (std.mem.endsWith(u8, path, ".gd")) {
+                    const script_file = try std.fs.path.join(cli.allocator, &.{ root, path["res://".len..] });
+                    const source = std.Io.Dir.cwd().readFileAlloc(cli.io, script_file, cli.allocator, .limited(1024 * 1024)) catch continue;
+                    var rest: []const u8 = source;
+                    while (std.mem.indexOf(u8, rest, "res://")) |found| {
+                        const named = rest[found..];
+                        const end = std.mem.indexOfAny(u8, named, "\"'\n") orelse named.len;
+                        if (found > 0 and (rest[found - 1] == '"' or rest[found - 1] == '\'') and std.mem.endsWith(u8, named[0..end], ".tscn")) {
+                            try queueScene(cli.allocator, &queue, named["res://".len..end]);
+                        }
+                        rest = named[end..];
+                    }
+                }
+            }
+        }
+    }
+
+    if (!inv.flag("no-import")) _ = id_session.tidyProjectCache(cli.allocator, cli.io, root, &.{});
 
     var data: std.json.ObjectMap = .{};
     try runDataCommon(cli, &data, run);
@@ -482,6 +591,106 @@ fn runHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
     if (run.log_tail.len != 0) try data.put(cli.allocator, "log_tail", .{ .string = run.log_tail });
 
     var messages: std.ArrayList([]const u8) = .empty;
+
+    if (validate_errors != 0) {
+        var kinds = std.json.Array.init(cli.allocator);
+        for (validate_kinds.items) |kind| try kinds.append(.{ .string = kind });
+        try data.put(cli.allocator, "validate_errors", .{ .integer = @intCast(validate_errors) });
+        try data.put(cli.allocator, "validate_kinds", .{ .array = kinds });
+        var scenes = std.json.Array.init(cli.allocator);
+        var scene_names: std.ArrayList([]const u8) = .empty;
+        for (validate_scenes.items) |item| {
+            var row: std.json.ObjectMap = .{};
+            try row.put(cli.allocator, "scene", .{ .string = item.scene });
+            try row.put(cli.allocator, "errors", .{ .integer = @intCast(item.errors) });
+            try scenes.append(.{ .object = row });
+            try scene_names.append(cli.allocator, item.scene);
+        }
+        try data.put(cli.allocator, "validate_scenes", .{ .array = scenes });
+        try messages.append(cli.allocator, try cli.allocator.print("scene validate finds {d} error(s) in {s} ({s}), which this run loads: Godot can load such a scene and log nothing, so a clean run does not clear them. Run scene validate on each with --project-root for what the errors are", .{ validate_errors, try std.mem.join(cli.allocator, ", ", scene_names.items), try std.mem.join(cli.allocator, ", ", validate_kinds.items) }));
+    }
+
+    // What the running tree held, and whether it was what the caller said
+    // it should be. A read reports; an expectation fails the run.
+    var expectations_failed: usize = 0;
+    var first_failure: ?[]const u8 = null;
+    if (reads.items.len != 0) {
+        var read_list = std.json.Array.init(cli.allocator);
+        var expect_list = std.json.Array.init(cli.allocator);
+        for (reads.items, run.reads) |asked, found| {
+            var entry: std.json.ObjectMap = .{};
+            try entry.put(cli.allocator, "node", .{ .string = asked.node_path });
+            if (asked.property.len != 0) try entry.put(cli.allocator, "property", .{ .string = asked.property });
+            try entry.put(cli.allocator, "frame", .{ .integer = if (asked.frame == 0) frames else asked.frame });
+            try entry.put(cli.allocator, "status", .{ .string = found.status });
+            const ok_read = std.mem.eql(u8, found.status, "ok");
+            if (asked.property.len == 0 and asked.op.len != 0) {
+                try entry.put(cli.allocator, "value", .{ .string = found.value });
+            } else if (asked.property.len == 0 and ok_read) {
+                try entry.put(cli.allocator, "class", .{ .string = found.class });
+                if (found.script.len != 0) try entry.put(cli.allocator, "script", .{ .string = found.script });
+                var children = std.json.Array.init(cli.allocator);
+                for (found.children) |name| try children.append(.{ .string = name });
+                try entry.put(cli.allocator, "children", .{ .array = children });
+            } else if (ok_read or std.mem.eql(u8, found.status, "not_comparable")) {
+                try entry.put(cli.allocator, "value", .{ .string = found.value });
+                try entry.put(cli.allocator, "type", .{ .string = found.type });
+            } else if (found.class.len != 0) {
+                try entry.put(cli.allocator, "class", .{ .string = found.class });
+                if (found.member.len != 0) try entry.put(cli.allocator, "member", .{ .string = found.member });
+            }
+            if (asked.op.len == 0) {
+                // A method's bare name is the commonest slip, and a read has
+                // no reason field to explain it in.
+                if (std.mem.eql(u8, found.status, "is_method")) {
+                    const name = if (found.member.len != 0) found.member else if (std.mem.indexOfScalar(u8, asked.property, ':')) |colon| asked.property[0..colon] else asked.property;
+                    try entry.put(cli.allocator, "hint", .{ .string = try cli.allocator.print("{s} is a method: write {s}() to call it", .{ name, name }) });
+                }
+                try read_list.append(.{ .object = entry });
+                continue;
+            }
+            try entry.put(cli.allocator, "op", .{ .string = asked.op });
+            try entry.put(cli.allocator, "expected", .{ .string = asked.expected });
+            const pass = ok_read and found.pass;
+            try entry.put(cli.allocator, "pass", .{ .bool = pass });
+            if (!pass) {
+                expectations_failed += 1;
+                const what = try cli.allocator.print("{s}:{s}", .{ asked.node_path, asked.property });
+                const frame_number = if (asked.frame == 0) frames else asked.frame;
+                // The part of the path a read stopped at: named by the
+                // driver when the path has a call in it, the first part otherwise.
+                const method_name = if (found.member.len != 0) found.member else if (std.mem.indexOfScalar(u8, asked.property, ':')) |colon| asked.property[0..colon] else asked.property;
+                const reason = if (ok_read and asked.property.len == 0)
+                    try cli.allocator.print("{s} is {s} at frame {d}, expected {s}", .{ asked.node_path, found.value, frame_number, asked.expected })
+                else if (ok_read)
+                    try cli.allocator.print("{s} is {s} at frame {d}, expected {s} {s}", .{ what, found.value, frame_number, asked.op, asked.expected })
+                else if (std.mem.eql(u8, found.status, "no_node"))
+                    try cli.allocator.print("there is no node at {s} at frame {d}; to assert that, expect {s}=absent", .{ asked.node_path, frame_number, asked.node_path })
+                else if (std.mem.eql(u8, found.status, "is_method"))
+                    try cli.allocator.print("{s} is a method of {s}, not a property: write {s}() to call it and compare what it returns ({s})", .{ method_name, found.class, method_name, what })
+                else if (std.mem.eql(u8, found.status, "no_method"))
+                    try cli.allocator.print("{s} has no method {s} that a read can call ({s})", .{ found.class, method_name, what })
+                else if (std.mem.eql(u8, found.status, "needs_arguments"))
+                    try cli.allocator.print("{s} of {s} takes arguments, and a read calls a method with none ({s})", .{ method_name, found.class, what })
+                else if (std.mem.eql(u8, found.status, "no_property") and found.member.len != 0)
+                    try cli.allocator.print("{s} has no property {s} ({s})", .{ found.class, found.member, what })
+                else if (std.mem.eql(u8, found.status, "no_property"))
+                    try cli.allocator.print("the {s} at {s} has no property {s}", .{ found.class, asked.node_path, asked.property })
+                else if (std.mem.eql(u8, found.status, "not_comparable"))
+                    try cli.allocator.print("{s} is {s}, a {s}, and {s} {s} compares numbers", .{ what, found.value, found.type, asked.op, asked.expected })
+                else
+                    try cli.allocator.print("the run ended before frame {d}, so {s} was never read", .{ frame_number, what });
+                try entry.put(cli.allocator, "reason", .{ .string = reason });
+                if (first_failure == null) first_failure = reason;
+            }
+            try expect_list.append(.{ .object = entry });
+        }
+        if (read_list.items.len != 0) try data.put(cli.allocator, "reads", .{ .array = read_list });
+        if (expect_list.items.len != 0) {
+            try data.put(cli.allocator, "expectations", .{ .array = expect_list });
+            try data.put(cli.allocator, "expectations_failed", .{ .integer = @intCast(expectations_failed) });
+        }
+    }
     // A headless run writes no frames, so the layout the click was aimed at
     // is the one thing about it nobody can look at afterwards.
     if (inv.flag("headless") and clicks.items.len != 0) {
@@ -536,16 +745,18 @@ fn runHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
     }
 
     const clean_exit = run.exit != null and run.exit.? == 0;
-    const ok = clean_exit and run.errors.len == 0;
+    const ok = clean_exit and run.errors.len == 0 and expectations_failed == 0;
     // A game that quits itself (a Quit button clicked) writes fewer frames
     // than were asked for; the summary said all of them ran.
     const quit_early = !inv.flag("headless") and run.frames_written > 0 and run.frames_written < frames;
     const summary = if (ok and quit_early)
         try cli.allocator.print("the game quit after {d} of {d} frame(s), with no errors; read {s}", .{ run.frames_written, frames, run.frame orelse run.log_path })
     else if (ok)
-        try cli.allocator.print("ran {d} frame(s) with no errors; read {s}", .{ frames, run.frame orelse run.log_path })
+        try cli.allocator.print("ran {d} frame(s) with no errors{s}; read {s}", .{ frames, if (run.warnings.len != 0) " (the log has warnings: see warnings)" else "", run.frame orelse run.log_path })
     else if (!clean_exit)
         try cli.allocator.print("godot did not exit cleanly (exit {?d}); see {s} and {s}", .{ run.exit, if (run.stderr_tail.len != 0) "stderr_tail" else "log_tail", run.log_path })
+    else if (run.errors.len == 0)
+        try cli.allocator.print("{d} expectation(s) failed: {s}", .{ expectations_failed, first_failure.? })
     else
         try cli.allocator.print("{d} error line(s) in {s}; the change is not done", .{ run.errors.len, run.log_path });
     try data.put(cli.allocator, "summary", .{ .string = summary });
@@ -1097,6 +1308,14 @@ fn autoloadApplyHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Resu
     try data.put(cli.allocator, "added_count", .{ .integer = @intCast(applied.added_count) });
     try data.put(cli.allocator, "replaced_count", .{ .integer = @intCast(applied.replaced_count) });
     try data.put(cli.allocator, "removed_count", .{ .integer = @intCast(applied.removed_count) });
+    if (applied.removed_names.len != 0 or applied.not_present.len != 0) {
+        var removed_names = std.json.Array.init(cli.allocator);
+        for (applied.removed_names) |name| try removed_names.append(.{ .string = try cli.allocator.dupe(u8, name) });
+        try data.put(cli.allocator, "removed_names", .{ .array = removed_names });
+        var not_present = std.json.Array.init(cli.allocator);
+        for (applied.not_present) |name| try not_present.append(.{ .string = try cli.allocator.dupe(u8, name) });
+        try data.put(cli.allocator, "not_present", .{ .array = not_present });
+    }
     try data.put(cli.allocator, "dry_run", .{ .bool = inv.flag("dry-run") });
     const summary = try cli.allocator.print(
         "applied {d} autoload(s) ({d} added, {d} replaced, {d} removed)",
@@ -1105,6 +1324,51 @@ fn autoloadApplyHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Resu
     try data.put(cli.allocator, "summary", .{ .string = summary });
 
     return .{ .data = .{ .object = data }, .messages = &.{} };
+}
+
+fn autoloadRemoveHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
+    const cli = appFrom(ctx);
+    var loaded = try loadProject(cli, inv);
+    defer cli.allocator.free(loaded.path);
+    defer loaded.doc.deinit(cli.allocator);
+
+    var names: std.ArrayList([]const u8) = .empty;
+    for (inv.positionals) |name| try names.append(cli.allocator, name);
+    if (names.items.len == 0) {
+        error_details.record(.{ .field = "names", .hint = "name the autoload to remove, as project autoload list gives it: project autoload remove GameState" });
+        return error.Usage;
+    }
+
+    var taken = try project_autoload.removeAutoloads(cli.allocator, &loaded.doc, names.items);
+    defer taken.deinit(cli.allocator);
+    const dry_run = inv.flag("dry-run");
+    if (!dry_run and taken.removed.len != 0) {
+        try project_godot.writeFile(cli.allocator, cli.io, loaded.path, &loaded.doc);
+    }
+
+    var removed = std.json.Array.init(cli.allocator);
+    for (taken.removed) |name| try removed.append(.{ .string = try cli.allocator.dupe(u8, name) });
+    var not_present = std.json.Array.init(cli.allocator);
+    for (taken.not_present) |name| try not_present.append(.{ .string = try cli.allocator.dupe(u8, name) });
+
+    var data: std.json.ObjectMap = .{};
+    try data.put(cli.allocator, "path", .{ .string = try cli.allocator.dupe(u8, loaded.path) });
+    try data.put(cli.allocator, "removed", .{ .array = removed });
+    try data.put(cli.allocator, "not_present", .{ .array = not_present });
+    try data.put(cli.allocator, "dry_run", .{ .bool = dry_run });
+    const summary = if (taken.not_present.len == 0)
+        try cli.allocator.print("{s}{d} autoload(s)", .{ if (dry_run) "would remove " else "removed ", taken.removed.len })
+    else
+        try cli.allocator.print("{s}{d} autoload(s); {d} named were not there: {s}", .{ if (dry_run) "would remove " else "removed ", taken.removed.len, taken.not_present.len, try std.mem.join(cli.allocator, ", ", taken.not_present) });
+    try data.put(cli.allocator, "summary", .{ .string = summary });
+
+    var messages: std.ArrayList([]const u8) = .empty;
+    if (taken.removed.len != 0) {
+        try messages.append(cli.allocator, "a script that names a removed autoload no longer compiles; project run or project validate will say which");
+    }
+    // Asking for one that is not there is a mistake in the name more often
+    // than a no-op, so it fails when nothing at all was removed.
+    return .{ .data = .{ .object = data }, .messages = messages.items, .exit_code = if (taken.removed.len == 0) .failure else .success };
 }
 
 fn autoloadValidateHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
@@ -1369,6 +1633,25 @@ fn renderingValidateHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.
     };
 }
 
+/// Whether two file paths are the same but for `/` against `\`.
+fn samePath(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        const left: u8 = if (x == '\\') '/' else x;
+        const right: u8 = if (y == '\\') '/' else y;
+        if (left != right) return false;
+    }
+    return true;
+}
+
+/// Add a project-relative scene path to the run's validate queue, once.
+fn queueScene(allocator: std.mem.Allocator, queue: *std.ArrayList([]const u8), relative: []const u8) !void {
+    for (queue.items) |known| {
+        if (std.mem.eql(u8, known, relative)) return;
+    }
+    try queue.append(allocator, try allocator.dupe(u8, relative));
+}
+
 fn moveHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
     const cli = appFrom(ctx);
     const root = projectRootFrom(inv) orelse return error.Usage;
@@ -1386,6 +1669,8 @@ fn moveHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
     var manifests: usize = 0;
     var settings: usize = 0;
     var ids_renamed: usize = 0;
+    var script_references: usize = 0;
+    var path_strings: usize = 0;
     // The scenes the moves will rewrite get the session's "before" copy
     // first, as any other write does; trial 48's session copy of Main.tscn
     // was taken after its moves, so scene diff could not show them. A file
@@ -1413,19 +1698,49 @@ fn moveHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
         manifests += result.manifests_updated;
         settings += result.settings_updated;
         ids_renamed += result.ids_renamed;
+        script_references += result.script_references;
+        path_strings += result.path_strings;
         var move: std.json.ObjectMap = .{};
         try move.put(cli.allocator, "from", .{ .string = try cli.allocator.dupe(u8, result.from) });
         try move.put(cli.allocator, "to", .{ .string = try cli.allocator.dupe(u8, result.to) });
         try move.put(cli.allocator, "references_retargeted", .{ .integer = @intCast(result.references_retargeted) });
+        if (result.script_references != 0) try move.put(cli.allocator, "script_references_retargeted", .{ .integer = @intCast(result.script_references) });
+        if (result.path_strings != 0) try move.put(cli.allocator, "path_strings_retargeted", .{ .integer = @intCast(result.path_strings) });
         try moves.append(.{ .object = move });
+    }
+    // godot-cli's own id cache follows the files: a moved file keeps the
+    // ids scenes gave it, and paths that are gone stop being findable there.
+    if (!dry_run) {
+        var cache_moves: std.ArrayList(id_session.Moved) = .empty;
+        for (pairs) |pair| try cache_moves.append(cli.allocator, .{ .from = pair.from, .to = pair.to });
+        _ = id_session.tidyProjectCache(cli.allocator, cli.io, root, cache_moves.items);
     }
     // A folder move leaves the folders it emptied; take them away too.
     if (!dry_run and froms.len == 1 and pairs.len > 0 and !std.mem.eql(u8, pairs[0].from, try project_move.normalizeResPath(cli.allocator, root, std.mem.trimEnd(u8, froms[0], "/")))) {
         project_move.removeEmptyFolders(cli.allocator, cli.io, root, try project_move.normalizeResPath(cli.allocator, root, std.mem.trimEnd(u8, froms[0], "/")));
     }
 
+    // A file edited for one move and then moved itself, as happens to a
+    // scene in a folder that moves with its script, is named where it ended
+    // up: the path it was edited at is gone by the time anyone reads this.
     var files = std.json.Array.init(cli.allocator);
-    for (changed.keys()) |f| try files.append(.{ .string = f });
+    var listed: std.StringArrayHashMapUnmanaged(void) = .empty;
+    for (changed.keys()) |f| {
+        var final: []const u8 = f;
+        for (pairs) |pair| {
+            if (!std.mem.startsWith(u8, pair.from, "res://") or !std.mem.startsWith(u8, pair.to, "res://")) continue;
+            // On Windows the walk that found the file wrote it with
+            // backslashes, so the two are compared with either separator
+            // and the new path is written the way the old one was.
+            const old_full = try std.fs.path.join(cli.allocator, &.{ root, pair.from["res://".len..] });
+            if (!samePath(final, old_full)) continue;
+            const moved = try std.fs.path.join(cli.allocator, &.{ root, pair.to["res://".len..] });
+            if (std.mem.indexOfScalar(u8, final, '\\') != null) std.mem.replaceScalar(u8, moved, '/', '\\');
+            final = moved;
+        }
+        if ((try listed.getOrPut(cli.allocator, final)).found_existing) continue;
+        try files.append(.{ .string = final });
+    }
 
     var data: std.json.ObjectMap = .{};
     if (pairs.len == 1) {
@@ -1434,17 +1749,18 @@ fn moveHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
     }
     try data.put(cli.allocator, "moves", .{ .array = moves });
     try data.put(cli.allocator, "sidecars_moved", .{ .integer = @intCast(sidecars) });
-    try data.put(cli.allocator, "files_changed", .{ .integer = @intCast(changed.count()) });
+    try data.put(cli.allocator, "files_changed", .{ .integer = @intCast(files.items.len) });
     try data.put(cli.allocator, "references_retargeted", .{ .integer = @intCast(references) });
+    try data.put(cli.allocator, "script_references_retargeted", .{ .integer = @intCast(script_references) });
+    try data.put(cli.allocator, "path_strings_retargeted", .{ .integer = @intCast(path_strings) });
     try data.put(cli.allocator, "manifests_updated", .{ .integer = @intCast(manifests) });
     try data.put(cli.allocator, "settings_updated", .{ .integer = @intCast(settings) });
     if (inv.flag("rename-ids")) try data.put(cli.allocator, "ids_renamed", .{ .integer = @intCast(ids_renamed) });
     try data.put(cli.allocator, "changed_files", .{ .array = files });
     try data.put(cli.allocator, "dry_run", .{ .bool = dry_run });
-    // Godot's uid cache still maps the old path, so validation reports
-    // uid_path_mismatch until an import refreshes it. --import runs that here,
-    // which is what makes "validate after every edit" hold for a move. With
-    // no cache yet there is nothing stale, and nothing to say.
+    // Godot's uid cache maps the old path until something rewrites it.
+    // --import has Godot do that; otherwise the move does it below. With no
+    // cache yet there is nothing stale, and nothing to say.
     var imported = false;
     if (!dry_run) {
         if (inv.flag("import")) {
@@ -1457,7 +1773,28 @@ fn moveHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
             try data.put(cli.allocator, "imported", .{ .bool = imported });
         }
         const cache_path = try std.fs.path.join(cli.allocator, &.{ root, ".godot", "uid_cache.bin" });
-        const has_cache = if (std.Io.Dir.cwd().access(cli.io, cache_path, .{})) |_| true else |_| false;
+        var has_cache = if (std.Io.Dir.cwd().access(cli.io, cache_path, .{})) |_| true else |_| false;
+        // Godot's cache maps each uid to a path, and Godot follows the uid
+        // first, so until the cache knows the new paths a moved file is
+        // looked for where it was. Godot rewrites those entries on its next
+        // scan; the move writes the same thing now, so the project loads
+        // and validates without an import in between.
+        if (!imported and has_cache) rewrite: {
+            const cache = uid_cache.loadFromFile(cli.allocator, cli.io, cache_path) catch break :rewrite;
+            var updated: usize = 0;
+            for (cache.entries.items) |*entry| {
+                for (pairs) |pair| {
+                    if (!std.mem.eql(u8, entry.path, pair.from)) continue;
+                    cli.allocator.free(entry.path);
+                    entry.path = try cli.allocator.dupe(u8, pair.to);
+                    updated += 1;
+                    break;
+                }
+            }
+            if (updated != 0) uid_cache.saveToFile(cli.allocator, cli.io, cache_path, cache.entries.items) catch break :rewrite;
+            try data.put(cli.allocator, "uid_cache_updated", .{ .integer = @intCast(updated) });
+            has_cache = false;
+        }
         if (!imported and has_cache) {
             try data.put(cli.allocator, "note", .{ .string = "Godot's uid_cache.bin still maps the old path until the next import; scene validate reports uid_path_mismatch until project import (or project run) has run. Pass --import to do it here" });
         }
@@ -1466,7 +1803,7 @@ fn moveHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
         try cli.allocator.print("moved {s} to {s}", .{ pairs[0].from, pairs[0].to })
     else
         try cli.allocator.print("moved {d} files to {s}", .{ pairs.len, std.mem.trimEnd(u8, to, "/") });
-    const summary = try cli.allocator.print("{s}{s}; retargeted {d} reference(s) in {d} file(s), {d} manifest(s), {d} setting(s)", .{ if (dry_run) "would have " else "", what, references, changed.count(), manifests, settings });
+    const summary = try cli.allocator.print("{s}{s}; retargeted {d} reference(s) in {d} file(s), {d} manifest(s), {d} setting(s)", .{ if (dry_run) "would have " else "", what, references + script_references + path_strings, changed.count(), manifests, settings });
     try data.put(cli.allocator, "summary", .{ .string = summary });
     return .{ .data = .{ .object = data }, .messages = &.{} };
 }
@@ -1527,12 +1864,29 @@ fn validateHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
     const report = try project_files.check(cli.allocator, cli.io, root);
     const duration_ms = started.durationTo(.now(cli.io, .real)).raw.toMilliseconds();
 
+    // A missing file the project itself cannot place may still be one git
+    // saw renamed. Asked only when something is missing with no lead.
+    var renames: ?git_renames.Renames = null;
+    for (report.issues.items) |*issue| {
+        if (!std.mem.eql(u8, issue.kind, "missing_file") or issue.found_at != null) continue;
+        if (!std.mem.startsWith(u8, issue.target, "res://")) continue;
+        if (renames == null) renames = git_renames.collect(cli.allocator, cli.environ, root) catch git_renames.Renames{};
+        const moved = renames.?.follow(issue.target["res://".len..]) orelse continue;
+        const moved_file = try std.fs.path.join(cli.allocator, &.{ root, moved });
+        std.Io.Dir.cwd().access(cli.io, moved_file, .{}) catch continue;
+        issue.found_at = try cli.allocator.print("res://{s}", .{moved});
+        issue.found_by = "git";
+        issue.message = try cli.allocator.print("{s}; git shows the file was renamed to res://{s}", .{ issue.message, moved });
+    }
+
     var issues = std.json.Array.init(cli.allocator);
     // The same file missing from ten scenes is one thing to fix, so the
     // distinct paths are listed apart from the references to them.
     var missing = std.json.Array.init(cli.allocator);
     const Missing = struct { path: []const u8, references: usize };
     var counted: std.ArrayList(Missing) = .empty;
+    var stale_imports: usize = 0;
+    var stale_paths: usize = 0;
     for (report.issues.items) |issue| {
         var row: std.json.ObjectMap = .{};
         try row.put(cli.allocator, "severity", .{ .string = @tagName(issue.severity) });
@@ -1542,14 +1896,20 @@ fn validateHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
         // A stale cache entry is not a file to restore: the scene's path is
         // right. Trial 51 read `missing` there as the scene's own path.
         const stale_cache = std.mem.eql(u8, issue.kind, "uid_path_mismatch");
-        try row.put(cli.allocator, if (stale_cache) "cache_path" else "missing", .{ .string = issue.target });
+        const stale_import = std.mem.eql(u8, issue.kind, "stale_import_source");
+        // A path that is gone while the uid still finds the file: Godot
+        // loads it, so it is not a missing file, only a line to tidy.
+        const stale_path = std.mem.eql(u8, issue.kind, "stale_reference_path");
+        if (stale_import) stale_imports += 1;
+        if (stale_path) stale_paths += 1;
+        try row.put(cli.allocator, if (stale_cache) "cache_path" else if (stale_import) "source_file" else if (stale_path) "stale_path" else "missing", .{ .string = issue.target });
         if (issue.found_at) |found| {
             try row.put(cli.allocator, "found_at", .{ .string = found });
             try row.put(cli.allocator, "found_by", .{ .string = issue.found_by.? });
         }
         try row.put(cli.allocator, "message", .{ .string = issue.message });
         try issues.append(.{ .object = row });
-        if (stale_cache) continue;
+        if (stale_cache or stale_import or stale_path) continue;
         for (counted.items) |*known| {
             if (std.mem.eql(u8, known.path, issue.target)) {
                 known.references += 1;
@@ -1564,27 +1924,101 @@ fn validateHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
         try missing.append(.{ .object = row });
     }
 
+    // What is wrong inside a scene: a node reference to a node that is not
+    // there, a property the class lacks. `scene validate` finds those one
+    // scene at a time, and a project check that passed over them read as a
+    // clean project. The file kinds above are left out, being listed already.
+    var scene_issues = std.json.Array.init(cli.allocator);
+    var scene_errors: usize = 0;
+    var scene_warnings: usize = 0;
+    var scenes_validated: usize = 0;
+    var failing_scenes: std.ArrayList([]const u8) = .empty;
+    if (!inv.flag("no-scenes")) {
+        var scene_ctx_base: id_validate.ValidateContext = .{ .project_root = root, .io = cli.io };
+        var scene_cache: ?uid_cache.Cache = uid_cache.loadFromFile(cli.allocator, cli.io, try std.fs.path.join(cli.allocator, &.{ root, ".godot", "uid_cache.bin" })) catch null;
+        if (scene_cache) |*loaded_cache| scene_ctx_base.cache = loaded_cache;
+        scene_ctx_base.project_name = project_config.readProjectName(cli.allocator, cli.io, root) catch null;
+        const listed = [_][]const u8{ "missing_file", "stale_reference_path", "uid_path_mismatch" };
+        for (report.scene_files.items) |relative| {
+            const scene_file = try std.fs.path.join(cli.allocator, &.{ root, relative });
+            const scene_doc = scene_document.parseFile(cli.allocator, cli.io, scene_file) catch continue;
+            var scene_ctx = scene_ctx_base;
+            scene_ctx.file_bytes = std.Io.Dir.cwd().readFileAlloc(cli.io, scene_file, cli.allocator, .unlimited) catch null;
+            if (scene_ctx.project_name != null) scene_ctx.resource_path = try cli.allocator.print("res://{s}", .{relative});
+            const scene_report = id_validate.validateDocument(cli.allocator, &scene_doc, scene_ctx) catch continue;
+            scenes_validated += 1;
+            var here_errors: usize = 0;
+            for (scene_report.issues.items) |issue| {
+                const already = for (listed) |kind| {
+                    if (std.mem.eql(u8, kind, issue.kind)) break true;
+                } else false;
+                if (already) continue;
+                var row: std.json.ObjectMap = .{};
+                try row.put(cli.allocator, "severity", .{ .string = @tagName(issue.severity) });
+                try row.put(cli.allocator, "kind", .{ .string = issue.kind });
+                try row.put(cli.allocator, "file", .{ .string = relative });
+                if (issue.line) |line| try row.put(cli.allocator, "line", .{ .integer = @intCast(line) });
+                try row.put(cli.allocator, "message", .{ .string = if (std.mem.indexOf(u8, issue.message, "<this scene>") == null) issue.message else try std.mem.replaceOwned(u8, cli.allocator, issue.message, "<this scene>", relative) });
+                try scene_issues.append(.{ .object = row });
+                if (issue.severity == .err) here_errors += 1 else scene_warnings += 1;
+            }
+            scene_errors += here_errors;
+            if (here_errors != 0) try failing_scenes.append(cli.allocator, relative);
+        }
+    }
+
     const error_count = report.errorCount();
     var data: std.json.ObjectMap = .{};
     try data.put(cli.allocator, "path", .{ .string = try cli.allocator.dupe(u8, loaded.path) });
     try data.put(cli.allocator, "issues", .{ .array = issues });
+    if (!inv.flag("no-scenes")) {
+        try data.put(cli.allocator, "scene_issues", .{ .array = scene_issues });
+        try data.put(cli.allocator, "scene_error_count", .{ .integer = @intCast(scene_errors) });
+        try data.put(cli.allocator, "scene_warning_count", .{ .integer = @intCast(scene_warnings) });
+        try data.put(cli.allocator, "scenes_validated", .{ .integer = @intCast(scenes_validated) });
+    }
     try data.put(cli.allocator, "missing_files", .{ .array = missing });
-    try data.put(cli.allocator, "error_count", .{ .integer = @intCast(error_count) });
-    try data.put(cli.allocator, "warning_count", .{ .integer = @intCast(report.issues.items.len - error_count) });
+    // Totals, so error_count is 0 exactly when the command passes; the
+    // file and scene parts are beside them.
+    try data.put(cli.allocator, "error_count", .{ .integer = @intCast(error_count + scene_errors) });
+    try data.put(cli.allocator, "warning_count", .{ .integer = @intCast(report.issues.items.len - error_count + scene_warnings) });
+    try data.put(cli.allocator, "file_error_count", .{ .integer = @intCast(error_count) });
+    try data.put(cli.allocator, "file_warning_count", .{ .integer = @intCast(report.issues.items.len - error_count) });
     try data.put(cli.allocator, "scenes_checked", .{ .integer = @intCast(report.scenes) });
     try data.put(cli.allocator, "scripts_checked", .{ .integer = @intCast(report.scripts) });
     try data.put(cli.allocator, "references_checked", .{ .integer = @intCast(report.references) });
     try data.put(cli.allocator, "duration_ms", .{ .integer = duration_ms });
+    const stale_import_note = if (stale_imports == 0) "" else try cli.allocator.print("; {d} .import file(s) name a source that has moved", .{stale_imports});
+    const stale_note = if (stale_paths == 0) stale_import_note else try cli.allocator.print("{s}; {d} reference(s) carry a stale path that Godot gets past by uid", .{ stale_import_note, stale_paths });
     const summary = try cli.allocator.print(
-        "{d} missing file(s) ({d} error(s), {d} warning(s)) among {d} reference(s) in project.godot, {d} scene and resource file(s) and {d} script(s)",
-        .{ counted.items.len, error_count, report.issues.items.len - error_count, report.references, report.scenes, report.scripts },
+        "{d} missing file(s) ({d} error(s), {d} warning(s)) among {d} reference(s) in project.godot, {d} scene and resource file(s) and {d} script(s){s}",
+        .{ counted.items.len, error_count, report.issues.items.len - error_count, report.references, report.scenes, report.scripts, stale_note },
     );
-    try data.put(cli.allocator, "summary", .{ .string = summary });
+    const scene_note = if (inv.flag("no-scenes"))
+        "; scenes were not validated (--no-scenes)"
+    else if (scene_errors == 0 and scene_warnings == 0)
+        try cli.allocator.print("; scene validate passes on all {d} scene(s)", .{scenes_validated})
+    else
+        try cli.allocator.print("; scene validate finds {d} error(s) and {d} warning(s) in {d} scene(s) (scene_issues)", .{ scene_errors, scene_warnings, scenes_validated });
+    try data.put(cli.allocator, "summary", .{ .string = try std.mem.concat(cli.allocator, u8, &.{ summary, scene_note }) });
 
+    var messages: std.ArrayList([]const u8) = .empty;
+    if (failing_scenes.items.len != 0) {
+        const shown = failing_scenes.items[0..@min(failing_scenes.items.len, 8)];
+        try messages.append(cli.allocator, try cli.allocator.print("scene validate finds {d} error(s) in {s}{s}: each is in scene_issues with its file and line, and scene validate <scene> shows one scene's", .{
+            scene_errors,
+            try std.mem.join(cli.allocator, ", ", shown),
+            if (shown.len < failing_scenes.items.len) " and others" else "",
+        }));
+    }
+    const warnings_total = report.issues.items.len - error_count + scene_warnings;
+    if (warnings_total != 0) {
+        try messages.append(cli.allocator, try cli.allocator.print("{d} warning(s), which do not fail the check: {d} in issues and {d} in scene_issues", .{ warnings_total, report.issues.items.len - error_count, scene_warnings }));
+    }
     return .{
         .data = .{ .object = data },
-        .messages = &.{},
-        .exit_code = if (error_count > 0) .failure else .success,
+        .messages = messages.items,
+        .exit_code = if (error_count > 0 or scene_errors > 0) .failure else .success,
     };
 }
 
@@ -1777,6 +2211,8 @@ const run_options = [_]spec.OptionSpec{
     .{ .long = "no-auto-camera", .kind = .flag, .description = "For a 3D scene with no Camera3D, capture what the game would show (the clear colour) instead of adding a temporary camera that frames the scene" },
     .{ .long = "keep-cursor", .kind = .flag, .description = "Leave the synthetic cursor on the last clicked node instead of moving it off, so the frame shows that node's hover style; only the in-game cursor moves either way, never the desktop pointer" },
     .{ .long = "frame-at", .kind = .integer, .description = "Also keep this frame (numbered from 0) and return it as frame_at; repeatable, so --frame-at 0 --frame-at 30 keeps a before-and-after pair as well as the last frame", .repeatable = true },
+    .{ .long = "read", .kind = .string, .description = "Read a value from the running tree: <node path>:<property>, with @<frame> to read on a frame other than the last, e.g. /root/Main/Score:text, /root/Main/Player:position:x@30; repeatable. Returned in reads as the value in Godot's own text (\"Score: 1\", Vector2(3, 4), a node's path for a node reference, null) with its type. A node path alone, /root/Main/HUD, returns its class, script and children's names. A method that takes no arguments is called by writing its (), anywhere in the path: /root/Main/Enemies:get_child_count(), /root/Main/Tail:is_visible_in_tree(), /root/Main/Arm:global_basis:get_scale():x; the call is real, so one that changes the game changes it. A method named without them is reported as is_method, and a part the value before it does not have as no_property or no_method, with the part as member and the type it was asked of as class; an is_method read carries a hint. Read at the end of the frame, after its _physics_process and _process. Works under --headless", .repeatable = true },
+    .{ .long = "expect", .kind = .string, .description = "Fail the run unless a value in the running tree is what it should be: <node path>:<property><op><value>, with @<frame> before the operator, e.g. \"/root/Main/Score:text@30=Score: 1\", \"/root/Main/Player:position:x>100\", /root/Main:target!=null; repeatable. Operators: =, !=, <, <=, >, >=. The value is Godot's text for it or, for a String, the text itself with no quotes; numbers and vectors are compared approximately; a node reference matches the node's path or its name. A method that takes no arguments is called by writing its (), anywhere in the path: \"/root/Main/Enemies:get_child_count()=2\", \"/root/Main/Arm:global_basis:get_scale():x=2\". A node with no property takes =absent or =present, /root/LegacyAudio=absent, which is how to assert that something is gone; any other expectation on a node that is not there fails. Returned in expectations, each with actual value, pass and, when it failed, reason. Works under --headless, where it replaces reading a frame", .repeatable = true },
     .{ .long = "log-lines", .kind = .integer, .description = "Lines of the log to return inline as log_tail", .default_value = "40" },
 };
 
@@ -1784,11 +2220,19 @@ pub fn commands() spec.CommandSpec {
     const project_options = [_]spec.OptionSpec{
         .{ .long = "project-root", .kind = .path, .description = "Godot project root (directory containing project.godot)" },
     };
+    const project_validate_options = [_]spec.OptionSpec{
+        .{ .long = "project-root", .kind = .path, .description = "Godot project root (directory containing project.godot)" },
+        .{ .long = "no-scenes", .kind = .flag, .description = "Check file references only, and do not run scene validate on each scene: quicker on a project of thousands of scenes" },
+    };
 
     const intent_apply_options = intentOptions("Intent JSON file: settings {\"<section>\": {\"<key>\": value}}, input {\"actions\": [{\"name\", \"events\": [{\"type\": \"key\", \"keycode\": \"A\", \"physical\": true}]}]}, autoload {\"autoloads\": [{\"name\", \"path\", \"singleton\"}]}, plugins, rendering, physics; see the examples");
     const input_intent_options = intentOptions("Intent JSON file: {\"actions\": [{\"name\": \"move_left\", \"deadzone\": 0.5, \"events\": [{\"type\": \"key\", \"keycode\": \"A\", \"physical\": true}, {\"type\": \"joypad_motion\", \"axis\": \"left_x\", \"axis_value\": -1.0}]}]}; each action replaces one of the same name, and deadzone is optional (Godot defaults to 0.5)");
     const settings_intent_options = intentOptions("Intent JSON file: {\"<section>\": {\"<key>\": value}}, e.g. {\"application\": {\"run/main_scene\": \"res://scenes/main.tscn\"}, \"display\": {\"window/size/viewport_width\": 640}}; keys merge into the existing file");
-    const autoload_intent_options = intentOptions("Intent JSON file: {\"autoloads\": [{\"name\": \"GameState\", \"path\": \"res://scripts/game_state.gd\", \"singleton\": true}], \"replace_all\": false}");
+    const autoload_intent_options = intentOptions("Intent JSON file: {\"autoloads\": [{\"name\": \"GameState\", \"path\": \"res://scripts/game_state.gd\", \"singleton\": true}], \"remove\": [\"OldState\"], \"replace_all\": false}; autoloads may be left out when only removing");
+    const autoload_remove_options = [_]spec.OptionSpec{
+        .{ .long = "project-root", .kind = .path, .description = "Godot project root (directory containing project.godot)" },
+        .{ .long = "dry-run", .kind = .flag, .description = "Report what would be removed without writing project.godot" },
+    };
     const plugins_intent_options = intentOptions("Intent JSON file: {\"enable\": [\"my_addon\"], \"disable\": []}; names are folders under addons/");
     const rendering_intent_options = intentOptions("Intent JSON file: {\"method\": \"forward_plus\" | \"mobile\" | \"gl_compatibility\", \"driver\": \"vulkan\" | \"d3d12\" | \"metal\" | \"opengl3\"}, or raw rendering/ keys");
     const physics_intent_options = intentOptions("Intent JSON file: {\"engine_3d\": \"Jolt Physics\", \"gravity_3d\": 980, \"engine_2d\": \"GodotPhysics2D\", \"gravity_2d\": 980}");
@@ -1823,7 +2267,7 @@ pub fn commands() spec.CommandSpec {
     const move_options = [_]spec.OptionSpec{
         .{ .long = "rename-ids", .kind = .flag, .description = "Re-seed ext_resource ids from the new file name, so a Script_player id stops naming a file called hero.gd; ids already in use are left alone" },
         godot_option,
-        .{ .long = "import", .kind = .flag, .description = "Run Godot's headless import after the move, so its uid cache stops mapping the old path and validation stops reporting uid_path_mismatch" },
+        .{ .long = "import", .kind = .flag, .description = "Run Godot's headless import after the move. The move already rewrites the moved files' entries in Godot's uid cache, so this is for when Godot's own scan is wanted as well" },
         .{ .long = "from", .kind = .string, .description = "Current path (res://scripts/player.gd or scripts/player.gd), or a folder to rename; repeatable, to move several files into the folder --to names in one call", .required = true, .repeatable = true },
         .{ .long = "to", .kind = .string, .description = "New path. With several --from, or ending in /, the folder the files go into, keeping their names: --from res://player.tscn --from res://player.gd --to res://actors/player/. For a folder --from, the folder's new path", .required = true },
         .{ .long = "dry-run", .kind = .flag, .description = "Report what would change without moving or writing" },
@@ -1845,7 +2289,7 @@ pub fn commands() spec.CommandSpec {
             .{
                 .name = "import",
                 .summary = "Run Godot's headless import so new files get UIDs and .import data",
-                .description = "godot --headless --path . --import --quit, from the project root. Run it once after adding scenes, scripts, or textures, before running the game or filling catalog scene_uid fields. Godot writes into the project as it imports: a .import file beside each asset, a .uid file beside each script, and the .godot/ folder, which holds the uid cache. Commit the .import and .uid files: a UID is assigned once and kept there, and if the file changes later, a checkout without them would be assigned a different one.",
+                .description = "godot --headless --path . --import --quit, from the project root. It also drops from godot-cli's own id cache (.godot/scene_id_cache.json) the entries of files that are no longer in the project, as project run and project move do; id_cache_pruned says how many when there were any. Run it once after adding scenes, scripts, or textures, before running the game or filling catalog scene_uid fields. Godot writes into the project as it imports: a .import file beside each asset, a .uid file beside each script, and the .godot/ folder, which holds the uid cache. Commit the .import and .uid files: a UID is assigned once and kept there, and if the file changes later, a checkout without them would be assigned a different one.",
                 .options = &import_options,
                 .handler = importHandler,
             },
@@ -1861,7 +2305,7 @@ pub fn commands() spec.CommandSpec {
                 .name = "run",
                 .summary = "Run the game for a few frames and capture the last frame and the log",
                 .description =
-                \\Imports (unless --no-import; the import writes .import and .uid files into the project, as project import says), then runs the main scene or --scene with --write-movie into the capture folder (--capture-dir, under .godot/ by default, which Godot never imports), quits after --frames, and reads the log. The result names the last frame, the log and its last 40 lines, and every ERROR or SCRIPT ERROR line with its backtrace; it fails (exit 1) when Godot did not exit cleanly or the log holds an error, so the change is not done until this passes. A run can pass with a wrong layout, so read the frame as well as the log. --press move_right@10..40 holds an input action over a frame range and --click /root/Main/HUD/PauseButton@20 clicks a node, so movement and buttons can be exercised; the frame then shows the result. The cursor moves off the node after a click, so the last frame shows its normal style; --keep-cursor leaves it there for the hover style, and --hover <node>@<frame> shows it with no click at all. --key enter@20 presses a real key, which a Button's shortcut sees and an action from --press does not. Only the game's own cursor moves: the desktop pointer is never moved, and the run's window ignores it. Result data: frame (path of the last PNG), log, log_tail (last 40 lines), errors and error_count, exit and import_exit, stderr_tail, frames_written, frames_per_second (the project's physics tick rate), presses, clicks, keys, hovers, stray_keys (keys that reached the game without the run sending them, such as typing into another app while the run's window has focus), duration_ms, summary. Frames other than the last, and the .wav Godot writes, are deleted unless --keep-frames. Over MCP the frame is also returned as an image.
+                \\Imports (unless --no-import; the import writes .import and .uid files into the project, as project import says), then runs the main scene or --scene with --write-movie into the capture folder (--capture-dir, under .godot/ by default, which Godot never imports), quits after --frames, and reads the log. The result names the last frame, the log and its last 40 lines (log_tail, left out when the game logged nothing), and every ERROR or SCRIPT ERROR line with its backtrace; it fails (exit 1) when Godot did not exit cleanly, the log holds an error or an --expect did not hold, so the change is not done until this passes. A run can pass with a wrong layout, so read the frame as well as the log. --press move_right@10..40 holds an input action over a frame range and --click /root/Main/HUD/PauseButton@20 clicks a node, so movement and buttons can be exercised; the frame then shows the result. The cursor moves off the node after a click, so the last frame shows its normal style; --keep-cursor leaves it there for the hover style, and --hover <node>@<frame> shows it with no click at all. --key enter@20 presses a real key, which a Button's shortcut sees and an action from --press does not. Only the game's own cursor moves: the desktop pointer is never moved, and the run's window ignores it. --read /root/Main/Score:text returns a value from the running tree, and --expect "/root/Main/Score:text=Score: 1" fails the run unless it holds, so a change can be checked by what the game holds as well as by what a frame shows: a node reference that came out null, a counter that did not move, a node that is not there. Both take @<frame> (counted from 1, as --click does) and read at the end of that frame, which is the moment the picture --frame-at <frame minus 1> shows; without it they read at the end of the run. The run adds a node named GodotCliProbe to the root while it reads. Result data. Always sent: godot, log, exit (or signal, when Godot was killed), errors (an empty list when there are none) and error_count, frames_requested, frames_written, frames_per_second, presses, clicks, keys and hovers (counts, 0 when none), warning_count (of the game run's log, not the import's; 0 when it has no warnings), duration_ms, summary. Sent only when they have something to say: frame (no picture is written under --headless), log_tail (the run's own read lines are not counted, so a game that printed nothing has none), reads, expectations and expectations_failed (when asked for), import_exit (not under --no-import), stderr_tail, stray_keys, driver_script (the script that sent input or read values, when the run had any), frame_at and frames_at, warnings, and the validate fields. In full: frame (path of the last PNG), log, log_tail (last 40 lines), errors and error_count, reads (node, property, frame, status, value, type, or class, script and children for a node alone), expectations (the same with op, expected, pass and, when it failed, reason; value is what the game held) and expectations_failed, warning_count, and warnings (the lines) when the log has any (they do not fail the run), validate_errors, validate_kinds and validate_scenes when the scene that ran, a scene it instances or one a script of theirs names whole in a string fails scene validate (Godot loads some such scenes and logs nothing, so the run says so in a message and passes or fails on what Godot did), exit and import_exit, stderr_tail, frames_written, frames_per_second (the project's physics tick rate), presses, clicks, keys, hovers, stray_keys (keys that reached the game without the run sending them, such as typing into another app while the run's window has focus), duration_ms, summary. Frames other than the last, and the .wav Godot writes, are deleted unless --keep-frames. Over MCP the last frame is also returned as an image, and so is each --frame-at frame, named by its path and in the order asked for (six pictures at most; any others stay as paths in frames_at).
                 ,
                 .options = &run_options,
                 .handler = runHandler,
@@ -1874,15 +2318,15 @@ pub fn commands() spec.CommandSpec {
             },
             .{
                 .name = "validate",
-                .summary = "Find every reference to a file that is not in the project, without starting Godot",
-                .description = "Reads project.godot, every .tscn and .tres, and every .gd under the project, and looks up each file they name. Godot reports a missing file only when something loads it, so project run finds the ones on the path the run took; this finds the rest, such as a scene reached from a menu. When the project shows where a missing file went, the issue says so: found_at is the file that now carries the reference's uid (found_by uid, which a rename or a move by hand leaves intact), or else the only file of the same name (found_by name); scene retarget-ext <scene> --from <missing> --to <found_at> repoints a scene, and a script is edited by hand. Errors, which exit 1: an ext_resource whose file is gone (Godot refuses the whole scene), one whose file is there while the project's uid cache still maps its uid to a file that is gone (uid_path_mismatch: Godot follows the uid first, so the scene fails until project import rewrites the cache, as project run does before it runs), a preload or a path after extends that is gone (the script does not compile), the main scene (run/main_scene.mobile and other per-platform ones included), and an autoload. Warnings: a load() of a literal res:// path that is gone, which fails only when that line runs, and any other res:// path in project.godot, such as the icon. Not looked at: a .translation whose .csv is there, since Godot writes it on import; a path built at run time, a load() of a path with no res://, C# and shaders, files under a folder with .gdignore or a name starting with a dot, and an ext_resource whose uid the project's uid cache maps to a file that is there, since Godot loads by uid first (scene validate reports that one as uid_path_mismatch). This checks only that files exist: scene validate checks what is inside a scene. A path that differs from the file only in letter case passes on macOS and Windows and fails in an exported game. It reads the first 64 KiB of each scene, where the ext_resource lines are, and each path is looked up once, so a project of thousands of files takes well under a second; duration_ms says what it took. Result data: path, issues (severity, kind, file, line, missing, or cache_path on a uid_path_mismatch, found_at and found_by when known, message), missing_files (each distinct path with how many references name it), error_count, warning_count, scenes_checked, scripts_checked, references_checked, duration_ms, summary.",
-                .options = &project_options,
+                .summary = "Find every reference to a file that is not in the project, and what scene validate finds in every scene, without starting Godot",
+                .description = "Reads project.godot, every .tscn and .tres, and every .gd under the project, and looks up each file they name. Then it runs scene validate on every .tscn, so what is wrong inside a scene (a node reference to a node that is not there, a property the class lacks) is found here too: those are in scene_issues, each with its file and line, an error among them exits 1, and --no-scenes skips the pass. Godot reports a missing file only when something loads it, so project run finds the ones on the path the run took; this finds the rest, such as a scene reached from a menu. When the project shows where a missing file went, the issue says so: found_at is the file that now carries the reference's uid (found_by uid, which a rename or a move by hand leaves intact), or else the only file of the same name (found_by name). A script names a path and no uid, so for a preload, load or extends of a renamed file it looks for the uid the old path had: in the project's uid cache, which keeps it until the next import (found_by cached_uid), and in any scene or resource that still names the old path beside a uid (found_by scene_uid). When nothing in the project still ties the old path to a uid, git is asked, when the project is in a git work tree: a rename it has committed or staged, or an untracked file with the bytes of one it finds deleted (found_by git). Failing that there is no found_at. scene retarget-ext <scene> --from <missing> --to <found_at> repoints a scene, and a script is edited by hand. Errors, which exit 1: an ext_resource whose file is gone (Godot refuses the whole scene), one whose file is there while the project's uid cache still maps its uid to a file that is gone (uid_path_mismatch: Godot follows the uid first, so the scene fails until project import rewrites the cache, as project run does before it runs), a preload or a path after extends that is gone (the script does not compile), the main scene (run/main_scene.mobile and other per-platform ones included), and an autoload. Warnings: a load() of a literal res:// path that is gone, which fails only when that line runs, any other res:// path in project.godot, such as the icon, and a .import file whose source_file line names where its asset used to be (stale_import_source, with the old path as source_file: the asset was moved by hand with its .import file, the game loads it either way, and project import rewrites the line). Not looked at: a .translation whose .csv is there, since Godot writes it on import; a path built at run time, a load() of a path with no res://, C# and shaders, and files under a folder with .gdignore or a name starting with a dot. An ext_resource whose path is gone but whose uid the project's uid cache maps to a file that is there is a warning, stale_reference_path, with the old path as stale_path and the file as found_at: Godot loads by uid first, so the game runs, and scene retarget-ext rewrites the path (scene validate reports the same). This checks only that files exist: scene validate checks what is inside a scene. A path that differs from the file only in letter case passes on macOS and Windows and fails in an exported game. It reads the first 64 KiB of each scene, where the ext_resource lines are, and each path is looked up once, so a project of thousands of files takes well under a second; duration_ms says what it took. Result data: path, issues (severity, kind, file, line, missing, or cache_path on a uid_path_mismatch, source_file on a stale_import_source and stale_path on a stale_reference_path, found_at and found_by when known, message), missing_files (each distinct path with how many references name it), error_count and warning_count (totals: error_count is 0 exactly when the command passes), file_error_count and file_warning_count (the part in issues), scene_issues (severity, kind, file, line, message, for everything scene validate reports that is not a file reference already in issues), scene_error_count and scene_warning_count (the part in scene_issues), scenes_validated, scenes_checked, scripts_checked, references_checked, duration_ms, summary.",
+                .options = &project_validate_options,
                 .handler = validateHandler,
             },
             .{
                 .name = "move",
                 .summary = "Move or rename a file and repoint every reference to it",
-                .description = "Renames the file with its .uid and .import sidecars, rewrites every ext_resource path in the project's scenes and resources, repoints catalog manifests, and updates project.godot settings such as the main scene and autoloads. Paths are res:// or project-relative.",
+                .description = "Renames the file with its .uid and .import sidecars, rewrites every ext_resource path in the project's scenes and resources, repoints catalog manifests, and updates project.godot settings such as the main scene and autoloads. It also repoints the path where it is written as a string: in a script or shader (.gd, .cs, .gdshader, .gdshaderinc), a preload, a load, a path after extends or a constant holding it, and in a scene or resource, a property holding it as text, as an @export_file variable does. Only a whole literal is changed, \"res://ui/menu.tscn\" in double or single quotes: a path built from pieces at run time is left alone. A path a .gd script gives with no res:// in a preload, a load or after extends (preload(\"enemy.gd\"), which Godot reads from the script's own folder) is followed too: one that names the moved file becomes its new res:// path, and when the script itself moves to another folder each such path in it is written out in full. The moved files' entries in Godot's uid cache (.godot/uid_cache.bin) are rewritten, so the project validates and runs without an import after the move. Paths are res:// or project-relative. Result data: moves (from, to, references_retargeted, and script_references_retargeted and path_strings_retargeted when not zero), sidecars_moved, files_changed, references_retargeted (ext_resource lines), script_references_retargeted, path_strings_retargeted, manifests_updated, settings_updated, changed_files, uid_cache_updated (when the project has a uid cache), dry_run, summary.",
                 .options = &move_options,
                 .handler = moveHandler,
             },
@@ -1926,7 +2370,8 @@ pub fn commands() spec.CommandSpec {
                 .summary = "Autoload singletons in project.godot",
                 .children = &.{
                     .{ .name = "list", .summary = "List autoload entries", .options = &project_options, .handler = autoloadListHandler },
-                    .{ .name = "apply", .summary = "Apply autoload intent JSON (merge by name; optional replace_all)", .options = &autoload_intent_options, .handler = autoloadApplyHandler },
+                    .{ .name = "apply", .summary = "Apply autoload intent JSON (merge by name; optional remove list and replace_all)", .description = "Each entry of autoloads is added, or replaces the one of the same name; remove takes names out; replace_all clears the section first. Result data: path, intent, applied_names, added_count, replaced_count, removed_count, removed_names and not_present when remove was given, dry_run, summary.", .options = &autoload_intent_options, .handler = autoloadApplyHandler },
+                    .{ .name = "remove", .summary = "Remove autoloads by name, leaving the others as they are", .description = "project autoload remove GameState, or several names. The other autoloads and their order are untouched. Exits 1 when none of the names was an autoload. Result data: path, removed, not_present, dry_run, summary.", .options = &autoload_remove_options, .positionals = &pos.autoload_names, .handler = autoloadRemoveHandler },
                     .{ .name = "validate", .summary = "Validate autoload paths and names", .options = &project_options, .handler = autoloadValidateHandler },
                 },
             },

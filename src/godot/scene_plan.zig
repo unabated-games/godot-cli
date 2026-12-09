@@ -255,6 +255,7 @@ fn expandRecipe(ops_alloc: std.mem.Allocator, recipe: []const u8, step: std.json
                 .{ "path", path },
             });
             try op.object.put(ops_alloc, "properties", props);
+            if (readBool(step.get("editable"))) |editable| try op.object.put(ops_alloc, "editable", .{ .bool = editable });
             try ops.append(op);
             return;
         }
@@ -265,6 +266,7 @@ fn expandRecipe(ops_alloc: std.mem.Allocator, recipe: []const u8, step: std.json
             .{ "property", property },
             .{ "value", try scalarText(ops_alloc, step, "value", property) },
         }));
+        if (readBool(step.get("editable"))) |editable| try ops.items[ops.items.len - 1].object.put(ops_alloc, "editable", .{ .bool = editable });
         return;
     }
 
@@ -795,18 +797,18 @@ pub const Recipe = struct {
 /// against `recipe_names` and the expander.
 pub const recipes = [_]Recipe{
     .{ .name = "add_node", .summary = "One node of any type under a parent, with optional properties", .required = &.{ "parent", "name", "type" }, .optional = &.{ "properties", "unique_name", "script" } },
-    .{ .name = "node_set", .summary = "Set a property on an existing node, or several with a properties object", .required = &.{"path"}, .optional = &.{ "property", "value", "properties" } },
+    .{ .name = "node_set", .summary = "Set a property on an existing node, or several with a properties object; a path into an instance writes an override and marks the instance editable, which editable: false declines", .required = &.{"path"}, .optional = &.{ "property", "value", "properties", "editable" } },
     .{ .name = "assign_ext", .summary = "Register an external file and point a node property at it; ext_type is the resource class Godot expects and is inferred for .gd, .tscn, images, audio, and fonts; a .tres needs it given (StyleBoxFlat, Theme, ...)", .required = &.{ "path", "property", "res_path" }, .optional = &.{ "ext_type", "id_hint", "type", "resource_path" } },
     .{ .name = "connect", .summary = "A [connection] section: signal from one node to a method on another", .required = &.{ "from", "signal", "to", "method" }, .optional = &.{ "deferred", "one_shot", "binds", "unbinds" } },
     .{ .name = "instance_catalog", .summary = "Instance a project catalog entry by id", .required = &.{ "parent", "name", "catalog_id" }, .optional = &.{ "properties", "editable" } },
     .{ .name = "instance_scene", .summary = "Instance a scene by res:// path", .required = &.{ "parent", "name", "scene" }, .optional = &.{ "properties", "editable" } },
-    .{ .name = "instance_override", .summary = "Override a property on an instanced scene's root, or on a node inside it named by child", .required = &.{ "path", "property", "value" }, .optional = &.{ "child", "type", "editable" } },
+    .{ .name = "instance_override", .summary = "Override a property on an instanced scene's root, or on a node inside it named by child, which marks the instance editable as the editor needs to show the node; editable: false leaves it unmarked (the game loads the override, a save in the editor drops it)", .required = &.{ "path", "property", "value" }, .optional = &.{ "child", "type", "editable" } },
     .{ .name = "catalog_button", .summary = "Instance a catalog button and set its label", .required = &.{ "parent", "name", "catalog_id" }, .optional = &.{ "label", "label_text", "child", "child_type", "type", "editable" } },
     .{ .name = "player_2d", .summary = "CharacterBody2D with capsule collision, optional sprite, script, and position", .required = &.{ "parent", "name" }, .optional = &.{ "position", "radius", "texture", "sprite_texture", "texture_path", "script", "modulate", "sprite", "shape_id_hint" } },
     .{ .name = "static_body_2d", .summary = "StaticBody2D with a rectangle collision centred on position, size as Vector2(w, h); texture tiles a sprite, color draws a filled polygon so the body is visible", .required = &.{ "parent", "name" }, .optional = &.{ "position", "size", "texture", "color", "shape_id_hint" } },
     .{ .name = "camera_2d", .summary = "Camera2D; under the player it follows, under the root it sits at position (the origin unless given)", .required = &.{ "parent", "name" }, .optional = &.{ "position", "zoom", "enabled" } },
-    .{ .name = "camera_3d", .summary = "Camera3D at position (the origin unless given) facing look_at, each a point as [x, y, z] or \"Vector3(x, y, z)\"; the transform is written the way the editor writes it", .required = &.{ "parent", "name" }, .optional = &.{ "position", "look_at", "current", "fov" } },
-    .{ .name = "place_3d", .summary = "Set an existing 3D node's transform: at position, and facing look_at when given (its -Z toward the point, as Node3D.look_at turns it)", .required = &.{"path"}, .optional = &.{ "position", "look_at" } },
+    .{ .name = "camera_3d", .summary = "Camera3D at position (the origin unless given) facing look_at, each a point as [x, y, z] or \"Vector3(x, y, z)\"; rotation_degrees turns it by angles in place of look_at, and scale stretches it; the transform is written the way the editor writes it", .required = &.{ "parent", "name" }, .optional = &.{ "position", "look_at", "rotation_degrees", "scale", "current", "fov" } },
+    .{ .name = "place_3d", .summary = "Set an existing 3D node's transform: at position, and facing look_at when given (its -Z toward the point, as Node3D.look_at turns it), or turned by rotation_degrees, and stretched by scale, each as [x, y, z]", .required = &.{"path"}, .optional = &.{ "position", "look_at", "rotation_degrees", "scale" } },
     .{ .name = "ui_panel", .summary = "Panel with an optional title label", .required = &.{ "parent", "name" }, .optional = &.{ "title", "full_rect" } },
     .{ .name = "tilemap_layer", .summary = "TileMapLayer with an optional tileset", .required = &.{ "parent", "name" }, .optional = &.{ "tileset", "with_tilemap", "tilemap_name" } },
     .{ .name = "audio_player", .summary = "AudioStreamPlayer (or 2D with spatial) with optional stream", .required = &.{ "parent", "name" }, .optional = &.{ "stream", "autoplay", "volume_db", "spatial" } },
@@ -896,6 +898,34 @@ fn placementTransform(allocator: std.mem.Allocator, recipe: []const u8, step: st
         x = vecScale(x, 1.0 / vecLength(x));
         const y = vecCross(z, x);
         for (0..3) |i| rows[i] = .{ x[i], y[i], z[i] };
+    }
+    // A turn given as angles, in the order a node's own rotation uses: about
+    // Y, then X, then Z (`Basis::set_euler`, EULER_ORDER_YXZ).
+    if (try readVec3(recipe, step, "rotation_degrees")) |degrees| {
+        if (step.get("look_at") != null) {
+            error_details.record(.{ .op = recipe, .field = "rotation_degrees", .hint = "give look_at or rotation_degrees, not both: each sets the way the node faces" });
+            return error.InvalidIntent;
+        }
+        const ax = std.math.degreesToRadians(degrees[0]);
+        const ay = std.math.degreesToRadians(degrees[1]);
+        const az = std.math.degreesToRadians(degrees[2]);
+        const cx = @cos(ax);
+        const sx = @sin(ax);
+        const cy = @cos(ay);
+        const sy = @sin(ay);
+        const cz = @cos(az);
+        const sz = @sin(az);
+        rows = .{
+            .{ cy * cz + sy * sx * sz, -cy * sz + sy * sx * cz, sy * cx },
+            .{ cx * sz, cx * cz, -sx },
+            .{ -sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx },
+        };
+    }
+    // A scale stretches the node's own axes, which are the columns.
+    if (try readVec3(recipe, step, "scale")) |scale| {
+        for (0..3) |i| {
+            for (0..3) |j| rows[i][j] *= scale[j];
+        }
     }
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
@@ -1590,6 +1620,21 @@ test "camera_3d aims with Godot's look_at, written row by row" {
     const placed = try placementTransform(allocator, "place_3d", plain.value.object);
     defer allocator.free(placed);
     try std.testing.expectEqualStrings("Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0, 0)", placed);
+
+    // The node Godot saved for these three lines, to six places.
+    var turned = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"position": [1, 2, 3], "rotation_degrees": [10, 45, 20], "scale": "Vector3(2, 1, 0.5)"}
+    , .{});
+    defer turned.deinit();
+    const turned_text = try placementTransform(allocator, "place_3d", turned.value.object);
+    defer allocator.free(turned_text);
+    try std.testing.expectEqualStrings("Transform3D(1.412918, -0.126462, 0.348182, 0.673648, 0.925417, -0.086824, -1.244934, 0.357228, 0.348182, 1, 2, 3)", turned_text);
+
+    var both = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"look_at": [0, 0, -5], "rotation_degrees": [0, 90, 0]}
+    , .{});
+    defer both.deinit();
+    try std.testing.expectError(error.InvalidIntent, placementTransform(allocator, "place_3d", both.value.object));
 
     var straight_down = try std.json.parseFromSlice(std.json.Value, allocator,
         \\{"position": [0, 5, 0], "look_at": [0, 0, 0]}

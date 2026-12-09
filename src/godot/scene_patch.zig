@@ -7,6 +7,7 @@ const variant_parse = @import("variant/parse.zig");
 const document = @import("text_format/document.zig");
 const scene_edit = @import("scene_edit.zig");
 const scene_resources = @import("scene_resources.zig");
+const instance_tree = @import("instance_tree.zig");
 const scene_instance = @import("scene_instance.zig");
 const resource_uid_lookup = @import("resource_uid_lookup.zig");
 const catalog_scan = @import("catalog_scan.zig");
@@ -131,7 +132,7 @@ const op_fields = [_]OpFields{
     opRow("node_remove", &.{ "path", "recursive" }),
     opRow("node_rename", &.{ "path", "name" }),
     opRow("node_reparent", &.{ "path", "parent", "index" }),
-    opRow("node_set", &.{ "path", "property", "value", "properties" }),
+    opRow("node_set", &.{ "path", "property", "value", "properties", "editable" }),
     opRow("ext_add", &.{ "type", "path", "id_hint" }),
     opRow("ext_remove", &.{"id"}),
     opRow("sub_add", &.{ "type", "id_hint", "properties" }),
@@ -205,13 +206,14 @@ fn applyOneOp(
         const parent = try requiredString(op_value.object, "parent");
         const name = try requiredString(op_value.object, "name");
         const node_type = try requiredString(op_value.object, "type");
-        var added = try scene_edit.addNodeWithOptions(allocator, doc, parent, name, node_type, .{
+        const instance_ctx: instance_tree.Context = .{ .project_root = options.project_root, .io = options.io };
+        var added = try scene_instance.addNode(allocator, doc, instance_ctx, parent, name, node_type, .{
             .unique_id = switch (op_value.object.get("unique_id") orelse std.json.Value{ .null = {} }) {
                 .integer => |n| n,
                 else => null,
             },
             .index = if (try optionalIndex(op_value.object)) |wanted|
-                scene_edit.resolveChildIndex(wanted, try scene_edit.childCount(allocator, doc, parent, null)) orelse {
+                scene_edit.resolveChildIndex(wanted, try scene_instance.foreignChildCount(allocator, doc, instance_ctx, parent) orelse try scene_edit.childCount(allocator, doc, parent, null)) orelse {
                     error_details.record(.{ .field = "index", .hint = "a child position as move_child takes it: 0 is first, -1 is last, and no further than the parent's child count" });
                     return error.ChildIndexOutOfRange;
                 }
@@ -325,7 +327,7 @@ fn applyOneOp(
         // and the section for it is made first. Taking a line out of a node
         // the scene never overrode has nothing to remove and makes nothing.
         const removes_only = if (op_value.object.get("value")) |raw| raw == .null and op_value.object.get("properties") == null else false;
-        const child_class: ?[]const u8 = if (removes_only) null else try enterInstance(allocator, doc, path, options);
+        const child_class: ?[]const u8 = if (removes_only) null else try enterInstance(allocator, doc, path, options, readBool(op_value.object.get("editable")) orelse true);
         defer if (child_class) |class| allocator.free(class);
         // node_add takes a properties object, so this is what callers try
         // first; it used to be rejected as a missing `property`.
@@ -540,13 +542,14 @@ fn applyOneOp(
             scene_uid = try allocator.dupe(u8, try jsonString(uid_value));
         } else if (options.project_root) |root| {
             if (options.io) |io| {
-                scene_uid = try scene_instance.readSceneUidFromResPath(allocator, io, root, scene_res_path);
+                scene_uid = try resource_uid_lookup.resolveRecordedExtResourceUid(allocator, io, root, scene_res_path);
             }
         }
 
-        var added = try scene_instance.addPackedSceneInstance(
+        var added = try scene_instance.addPackedSceneInstanceIn(
             allocator,
             doc,
+            .{ .project_root = options.project_root, .io = options.io },
             options.seed_path,
             parent,
             name,
@@ -588,7 +591,7 @@ fn applyOneOp(
                 try scene_undo.recordNodeSetUndo(recorder, made.path, property, old_value);
             }
             try scene_edit.setNodeProperty(allocator, doc, made.path, property, value);
-            if (!made.checked) return allocator.print("overrode {s} on {s} inside instance {s}; the instanced scene was not read, so the node is taken on trust (--project-root lets it be checked)", .{ property, name, path });
+            if (!made.checked) return allocator.print("overrode {s} on {s} inside instance {s}; {s}", .{ property, name, path, scene_instance.unreadNote(options.project_root != null) });
             return allocator.print("overrode {s} on {s} inside instance {s}", .{ property, name, path });
         }
 
@@ -765,7 +768,7 @@ fn numberTextWith(allocator: std.mem.Allocator, class_name: ?[]const u8, script_
 /// When `node_path` names a node inside an instance that this scene has not
 /// overrode yet, give it the section an override needs. Returns the node's
 /// class from the instanced scene when that scene was read.
-fn enterInstance(allocator: std.mem.Allocator, doc: *document.Document, node_path: []const u8, options: ApplyOptions) Error!?[]const u8 {
+fn enterInstance(allocator: std.mem.Allocator, doc: *document.Document, node_path: []const u8, options: ApplyOptions, ensure_editable: bool) Error!?[]const u8 {
     var list = try node_tree.collectNodes(allocator, doc);
     defer list.deinit(allocator);
     if (node_tree.findByPath(&list, node_path) != null) return null;
@@ -776,7 +779,7 @@ fn enterInstance(allocator: std.mem.Allocator, doc: *document.Document, node_pat
         .{ .project_root = options.project_root, .io = options.io },
         instance.path,
         node_path[instance.path.len + 1 ..],
-        true,
+        ensure_editable,
     );
     allocator.free(made.path);
     if (made.class.len == 0) {

@@ -9,12 +9,15 @@
 //!
 //! This builds the tree the way `instantiate` does, in file order, reading
 //! each instanced `.tscn` from the project, so a caller can ask what is at a
-//! path, where it sits among its siblings, and which ids lead to it.
+//! path, where it sits among its siblings, and which ids lead to it. An
+//! instanced model (`.glb` and the like) is read from the binary scene its
+//! import left under `.godot/imported/`.
 
 const std = @import("std");
 const document = @import("text_format/document.zig");
 const tag = @import("text_format/tag.zig");
 const id_validate = @import("id_validate.zig");
+const binary_scene = @import("binary_scene.zig");
 
 pub const Context = struct {
     project_root: ?[]const u8 = null,
@@ -43,6 +46,11 @@ pub const Node = struct {
     /// The scene and section that made the node, where its script is set.
     source_doc: ?*const document.Document = null,
     source_section: usize = 0,
+    /// For a node read from a binary scene, which has no `source_doc`:
+    /// whether that scene sets a script on it. Null for every other node.
+    binary_script: ?bool = null,
+    /// For such a node, the `transform` that scene gives it, when it gives one.
+    binary_transform: ?[12]f32 = null,
 
     pub fn child(self: *const Node, name: []const u8) ?*Node {
         for (self.children.items) |item| {
@@ -267,11 +275,50 @@ const Builder = struct {
         const project_root = self.ctx.project_root orelse return null;
         const io = self.ctx.io orelse return null;
         const path = scene_path orelse return null;
-        if (!std.mem.startsWith(u8, path, "res://") or !std.mem.endsWith(u8, path, ".tscn")) return null;
+        if (!std.mem.startsWith(u8, path, "res://")) return null;
+        if (binary_scene.isModelPath(path) or std.mem.endsWith(u8, path, ".scn")) return self.readBinary(project_root, io, path);
+        if (!std.mem.endsWith(u8, path, ".tscn")) return null;
         const full = try std.fs.path.join(self.arena, &.{ project_root, path["res://".len..] });
         const inner = try self.arena.create(document.Document);
         inner.* = document.parseFile(self.arena, io, full) catch return null;
         return self.scene(inner, depth + 1, false);
+    }
+
+    /// The tree of a scene Godot keeps in binary: a `.scn`, or the one its
+    /// import made from a model, which the `.import` file beside the model
+    /// names. Null when the model has not been imported or the file will not
+    /// read, and the instance is then one whose nodes are not known.
+    fn readBinary(self: *Builder, project_root: []const u8, io: std.Io, path: []const u8) std.mem.Allocator.Error!?*Node {
+        const asset = try std.fs.path.join(self.arena, &.{ project_root, path["res://".len..] });
+        var file = asset;
+        if (binary_scene.isModelPath(path)) {
+            const imported = (try binary_scene.importedPath(self.arena, io, asset)) orelse return null;
+            if (!std.mem.startsWith(u8, imported, "res://")) return null;
+            file = try std.fs.path.join(self.arena, &.{ project_root, imported["res://".len..] });
+        }
+        const rows = binary_scene.readNodes(self.arena, io, file) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
+        if (rows.len == 0) return null;
+        const made = try self.arena.alloc(*Node, rows.len);
+        for (rows, 0..) |row, index| {
+            const item = try self.node(row.name);
+            item.class = row.class;
+            item.unique_id = row.unique_id;
+            item.binary_script = row.has_script;
+            item.binary_transform = row.transform;
+            // A row with no class is an instance of another scene, or a node
+            // of one: what is under it is not in this file.
+            if (row.class.len == 0 and index != 0) item.unread = true;
+            made[index] = item;
+            const parent_at = row.parent orelse continue;
+            if (parent_at >= index) return null;
+            item.owner = made[0];
+            item.parent = made[parent_at];
+            try made[parent_at].children.append(self.arena, item);
+        }
+        return made[0];
     }
 };
 

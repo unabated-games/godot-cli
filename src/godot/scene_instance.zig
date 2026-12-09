@@ -39,6 +39,190 @@ pub const AddInstanceResult = struct {
     }
 };
 
+/// What a new node under a node an instanced scene brought needs.
+pub const Placed = struct {
+    placement: scene_edit.Placement,
+    /// Viewport paths of the instances on the way to the parent, outermost
+    /// first: the editor shows the parent only when each is editable.
+    editable: []const []const u8 = &.{},
+    /// False when the parent is under an instance whose scene was not read.
+    checked: bool = true,
+};
+
+fn hasInstanceSection(doc: *const document.Document) bool {
+    for (doc.sections.items) |*section| {
+        if (!std.mem.eql(u8, section.header.name, "node")) continue;
+        if (section.header.fields.get("instance") != null or section.header.fields.get("instance_placeholder") != null) return true;
+    }
+    return false;
+}
+
+/// Where a new child of `parent_path` goes when that parent came from an
+/// instanced scene, or the scene inherits another. Null when the parent is
+/// the scene's own node, which the ordinary add places. A name the instance
+/// already has under that parent is refused: written, it would be a second
+/// node of the same name, which Godot renames on load.
+///
+/// Everything in the result is allocated in `arena`.
+pub fn placeUnderInstance(
+    arena: std.mem.Allocator,
+    allocator: std.mem.Allocator,
+    doc: *const document.Document,
+    ctx: instance_tree.Context,
+    parent_path: []const u8,
+    name: []const u8,
+    wanted_index: ?usize,
+) Error!?Placed {
+    if (!hasInstanceSection(doc)) return null;
+    const tree = try instance_tree.build(arena, doc, ctx) orelse return null;
+    const fallback = (document.lastNodeSectionIndex(doc) orelse doc.sections.items.len - 1) + 1;
+    switch (instance_tree.find(&tree, parent_path)) {
+        .missing => |last| {
+            // Inside an instance, the scene it comes from is where to look.
+            if (instanceAbove(last)) |inst| if (inst != tree.root or tree.root.scene_path != null) {
+                const names = try instance_tree.pathsUnder(arena, inst, 24);
+                error_details.record(.{
+                    .field = "parent",
+                    .value = parent_path,
+                    .hint = try std.fmt.allocPrint(allocator, "{s} has no node at that path; under its root it has: {s}", .{ inst.scene_path orelse "the instanced scene", if (names.len == 0) "nothing" else try std.mem.join(arena, ", ", names) }),
+                });
+            };
+            return null;
+        },
+        .unknown => |unread| {
+            // An imported model, or no project root: the parent is taken on
+            // trust, and the section is the least that loads.
+            const prefix_len = "/root/".len + tree.root.name.len + 1;
+            if (parent_path.len <= prefix_len) return null;
+            const unread_path = try std.fmt.allocPrint(arena, "/root/{s}/{s}", .{ tree.root.name, try instance_tree.attrOf(arena, &tree, unread) });
+            return .{
+                .placement = .{
+                    .parent_attr = try arena.dupe(u8, parent_path[prefix_len..]),
+                    .insert_at = node_section_order.insertIndexForNewChild(allocator, doc, unread_path) catch fallback,
+                },
+                .checked = false,
+            };
+        },
+        .node => |parent| {
+            if (parent.child(name)) |existing| {
+                if (existing.section_index == null or existing.owner != tree.root) {
+                    const scene = scenePathAbove(existing) orelse "the instanced scene";
+                    error_details.record(.{
+                        .field = "name",
+                        .value = name,
+                        .hint = try std.fmt.allocPrint(allocator, "{s} already has a node named {s} under {s}; to change it, set its properties with scene set-property --node {s}/{s}, and to add another node give it a different name", .{ scene, name, parent_path, parent_path, name }),
+                    });
+                }
+                return error.DuplicateNodeName;
+            }
+            const inherited = tree.root.scene_path != null;
+            const own = parent == tree.root or parent.owner == tree.root;
+            if (own and !inherited) return null;
+
+            const count = parent.children.items.len;
+            const index = if (wanted_index) |wanted| @min(wanted, count) else count;
+            const made = try arena.create(instance_tree.Node);
+            made.* = .{ .name = name, .parent = parent, .owner = tree.root };
+            try parent.children.insert(arena, index, made);
+            const insert_at = try instance_tree.sectionIndexFor(arena, &tree, made) orelse fallback;
+
+            var id_path: ?[]const u8 = null;
+            if (parent.section_index == null and parent != tree.root) {
+                if (try instance_tree.idPath(arena, &tree, parent)) |ids| {
+                    var text: std.ArrayList(u8) = .empty;
+                    try text.appendSlice(arena, "PackedInt32Array(");
+                    for (ids, 0..) |id, i| {
+                        if (i != 0) try text.appendSlice(arena, ", ");
+                        try text.print(arena, "{d}", .{id});
+                    }
+                    try text.append(arena, ')');
+                    id_path = text.items;
+                }
+            }
+
+            var editable: std.ArrayList([]const u8) = .empty;
+            var at: ?*instance_tree.Node = parent.parent;
+            while (at) |node| : (at = node.parent) {
+                if (node == tree.root) break;
+                if (node.scene_path == null) continue;
+                try editable.append(arena, try std.fmt.allocPrint(arena, "/root/{s}/{s}", .{ tree.root.name, try instance_tree.attrOf(arena, &tree, node) }));
+            }
+            std.mem.reverse([]const u8, editable.items);
+
+            return .{
+                .placement = .{
+                    .parent_attr = try instance_tree.attrOf(arena, &tree, parent),
+                    .parent_id_path = id_path,
+                    .index = index,
+                    .insert_at = insert_at,
+                },
+                .editable = editable.items,
+            };
+        },
+    }
+}
+
+/// How many children `parent_path` has in the loaded tree, for a parent
+/// `placeUnderInstance` places under; null for the scene's own nodes, whose
+/// children are counted from the document.
+pub fn foreignChildCount(allocator: std.mem.Allocator, doc: *const document.Document, ctx: instance_tree.Context, parent_path: []const u8) Error!?usize {
+    if (!hasInstanceSection(doc)) return null;
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const tree = try instance_tree.build(arena, doc, ctx) orelse return null;
+    return switch (instance_tree.find(&tree, parent_path)) {
+        .missing => null,
+        .unknown => 0,
+        .node => |parent| if ((parent == tree.root or parent.owner == tree.root) and tree.root.scene_path == null) null else parent.children.items.len,
+    };
+}
+
+/// A node placed in the middle of its parent's children moves the ones after
+/// it along, and their `index` fields with them.
+fn shiftSiblingIndexes(allocator: std.mem.Allocator, doc: *document.Document, new_section: usize, parent_attr: []const u8, from: usize) Error!void {
+    for (doc.sections.items, 0..) |*section, i| {
+        if (i == new_section or !std.mem.eql(u8, section.header.name, "node")) continue;
+        const parent = section.header.getString("parent") orelse continue;
+        if (!std.mem.eql(u8, parent, parent_attr)) continue;
+        const text = section.header.getString("index") orelse continue;
+        const index = std.fmt.parseInt(usize, text, 10) catch continue;
+        if (index < from) continue;
+        var buffer: [24]u8 = undefined;
+        try section.header.setStringField(allocator, "index", std.fmt.bufPrint(&buffer, "{d}", .{index + 1}) catch unreachable);
+    }
+}
+
+/// `scene_edit.addNodeWithOptions`, for a parent anywhere in the tree the
+/// scene has once its instances are loaded.
+pub fn addNode(
+    allocator: std.mem.Allocator,
+    doc: *document.Document,
+    ctx: instance_tree.Context,
+    parent_path: []const u8,
+    name: []const u8,
+    node_type: []const u8,
+    options: scene_edit.AddNodeOptions,
+) Error!scene_edit.AddNodeResult {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const placed = try placeUnderInstance(arena, allocator, doc, ctx, parent_path, name, options.index) orelse
+        return scene_edit.addNodeWithOptions(allocator, doc, parent_path, name, node_type, options);
+
+    var with_placement = options;
+    with_placement.placement = placed.placement;
+    var added = try scene_edit.addNodeWithOptions(allocator, doc, parent_path, name, node_type, with_placement);
+    errdefer added.deinit(allocator);
+    if (placed.placement.index) |index| try shiftSiblingIndexes(allocator, doc, added.section_index, placed.placement.parent_attr, index);
+    for (placed.editable) |path| {
+        if (try ensureEditable(allocator, doc, path)) added.marked_editable = true;
+    }
+    added.unchecked = !placed.checked;
+    return added;
+}
+
 pub fn addPackedSceneInstance(
     allocator: std.mem.Allocator,
     doc: *document.Document,
@@ -49,14 +233,39 @@ pub fn addPackedSceneInstance(
     scene_uid: ?[]const u8,
     editable: bool,
 ) Error!AddInstanceResult {
+    return addPackedSceneInstanceIn(allocator, doc, .{}, seed_path, parent_path, node_name, scene_res_path, scene_uid, editable);
+}
+
+/// `addPackedSceneInstance` with the project in `ctx`, so the parent can be a
+/// node an instanced scene brought.
+pub fn addPackedSceneInstanceIn(
+    allocator: std.mem.Allocator,
+    doc: *document.Document,
+    ctx: instance_tree.Context,
+    seed_path: []const u8,
+    parent_path: []const u8,
+    node_name: []const u8,
+    scene_res_path: []const u8,
+    scene_uid: ?[]const u8,
+    editable: bool,
+) Error!AddInstanceResult {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const placed = try placeUnderInstance(arena_state.allocator(), allocator, doc, ctx, parent_path, node_name, null);
+    const sections_before = doc.sections.items.len;
+
     var list = try node_tree.collectNodes(allocator, doc);
     defer list.deinit(allocator);
 
     const scene_root = try findSceneRoot(&list) orelse return error.NoSceneRoot;
-    const parent = node_tree.findByPath(&list, parent_path) orelse return error.ParentNotFound;
     if (hasSiblingName(&list, parent_path, node_name)) return error.DuplicateNodeName;
+    const known_parent = node_tree.findByPath(&list, parent_path);
+    if (known_parent == null and placed == null) return error.ParentNotFound;
 
-    const parent_attr = try scene_edit.viewportPathToParentAttr(allocator, scene_root.name, parent.path);
+    const parent_attr = if (placed) |p|
+        try allocator.dupe(u8, p.placement.parent_attr)
+    else
+        try scene_edit.viewportPathToParentAttr(allocator, scene_root.name, known_parent.?.path);
     errdefer allocator.free(parent_attr);
 
     var ext = try scene_resources.getOrAddExtResource(
@@ -80,10 +289,12 @@ pub fn addPackedSceneInstance(
     errdefer header.deinit(allocator);
     try header.setStringField(allocator, "name", node_name);
     try header.setStringField(allocator, "parent", parent_attr);
+    if (placed) |p| try p.placement.writeTo(allocator, &header);
     try header.setStringField(allocator, "instance", instance_ref);
     allocator.free(instance_ref);
 
-    const insert_at = try node_section_order.insertIndexForNewChild(allocator, doc, parent.path);
+    // The ext_resource added above sits ahead of every node section.
+    const insert_at = if (placed) |p| p.placement.insert_at + (doc.sections.items.len - sections_before) else try node_section_order.insertIndexForNewChild(allocator, doc, known_parent.?.path);
     try document.insertSection(doc, allocator, insert_at, .{
         .line = 0,
         .leading_blank_lines = 1,
@@ -91,8 +302,11 @@ pub fn addPackedSceneInstance(
         .properties = .empty,
     });
     const section_index = insert_at;
+    if (placed) |p| {
+        for (p.editable) |path| _ = try ensureEditable(allocator, doc, path);
+    }
 
-    const new_path = try allocator.print("{s}/{s}", .{ parent.path, node_name });
+    const new_path = try allocator.print("{s}/{s}", .{ parent_path, node_name });
     errdefer allocator.free(new_path);
 
     if (editable) {
@@ -179,6 +393,16 @@ pub const ChildSection = struct {
         allocator.free(self.class);
     }
 };
+
+/// Why a node inside an instance was taken on trust, for the message that
+/// says so. With the project given, the scene that did not read is nearly
+/// always a model nobody has imported yet.
+pub fn unreadNote(has_project_root: bool) []const u8 {
+    return if (has_project_root)
+        "the instanced scene could not be read, so the node is taken on trust (a model such as a .glb is read from the scene Godot's import makes of it: run project import, then the node is checked)"
+    else
+        "the instanced scene was not read, so the node is taken on trust (--project-root lets it be checked)";
+}
 
 /// Give `child`, a node inside the instance at `instance_path`, a section
 /// to hold overrides, written as the editor writes one: no `type`, the node's
@@ -301,6 +525,38 @@ pub fn ensureChildSection(
 
 /// Godot names a parent by ids only when the parent has no section of its
 /// own. Once `parent_attr` has one, the sections under it lose theirs.
+/// Give each section whose parent is a node an instance brought, and that
+/// has no section here, the `parent_id_path` the editor writes. A write
+/// makes it when it adds the section, unless the instance was added by the
+/// same patch: that instance has no id until the save assigns one, so this
+/// runs after it has. Returns how many it set.
+pub fn fillIdPaths(allocator: std.mem.Allocator, doc: *document.Document, ctx: instance_tree.Context) Error!usize {
+    if (!hasInstanceSection(doc)) return 0;
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const tree = try instance_tree.build(arena, doc, ctx) orelse return 0;
+    var filled: usize = 0;
+    for (try instance_tree.flatten(arena, &tree)) |node| {
+        const index = node.section_index orelse continue;
+        const parent = node.parent orelse continue;
+        if (parent == tree.root or parent.section_index != null) continue;
+        const header = &doc.sections.items[index].header;
+        if (header.getRaw("parent_id_path") != null) continue;
+        const ids = try instance_tree.idPath(arena, &tree, parent) orelse continue;
+        var text: std.ArrayList(u8) = .empty;
+        try text.appendSlice(arena, "PackedInt32Array(");
+        for (ids, 0..) |id, i| {
+            if (i != 0) try text.appendSlice(arena, ", ");
+            try text.print(arena, "{d}", .{id});
+        }
+        try text.append(arena, ')');
+        try header.setParentIdPathField(allocator, text.items);
+        filled += 1;
+    }
+    return filled;
+}
+
 fn dropIdPathsUnder(allocator: std.mem.Allocator, doc: *document.Document, parent_attr: []const u8) void {
     for (doc.sections.items) |*section| {
         if (!std.mem.eql(u8, section.header.name, "node")) continue;

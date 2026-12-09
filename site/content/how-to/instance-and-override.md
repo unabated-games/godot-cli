@@ -77,9 +77,32 @@ text = "Score"
 [editable path="HUD"]
 ```
 
-The section has no `type`. That is what makes it an override: Godot finds the node the instanced scene already has and sets the value on it. A section with a `type` is always a new node, so a scene that redeclares `Bar/Label` with one gets a second label, and the first keeps its text. `scene validate` reports that as `instance_child_redeclared`.
+The section has no `type`. That is what makes it an override: Godot finds the node the instanced scene already has and sets the value on it. A section with a `type` is always a new node, so a scene that redeclares `Bar/Label` with one gets a second label, and the first keeps its text. `scene validate` reports that as `instance_child_redeclared`, and `scene describe` marks the two apart: an override has `override: true` and the class of the node it changes, and a second node has `redeclared: true` with the path of the node it was meant for.
 
-With `--project-root`, godot-cli reads the instanced scene. A path it does not have is refused with the paths it does have, and the section carries the node's place among its siblings and its ids, as above. Without the project root the section is the least that still loads as an override, and the node is taken on trust. The same holds for an instance of an imported model such as a `.glb`, which godot-cli does not read.
+With `--project-root`, godot-cli reads the instanced scene. A path it does not have is refused with the paths it does have, and the section carries the node's place among its siblings and its ids, as above. Without the project root the section is the least that still loads as an override, and the node is taken on trust.
+
+An imported model such as a `.glb` has no `.tscn` to read. Its nodes are in the scene Godot's import leaves under `.godot/imported/`, and godot-cli reads that, so a model's nodes are checked and placed like any other instance's once the project has been imported. Before that they are taken on trust, and the message says to run `project import`. Godot gives a model's nodes new ids each time it imports it, so the ids in the section are those of the import at hand; when they differ, Godot finds the node by name.
+
+A 3D node stores its placement as one `transform` line. Set `position`, `rotation_degrees` or `scale` on an instance, or on a node inside one, and godot-cli writes that line for you, starting from the placement the instanced scene gives the node: scaling a model's arm keeps the arm where the model put it. The result carries the line as `written_as`. When one call sets several properties, `properties` lists each: one folded into the line has `stored_in: "transform"`, and `unchanged` names a placement that left the line as it was, such as a scale of 1 on a node that was not scaled. Only the nodes a write places are rewritten this way; a `position` line already in the file is left for `scene normalize`.
+
+The `[editable path="HUD"]` line is for the editor, which shows a node inside an instance only when the instance is editable and drops an override of one that is not when it saves. The game loads the override either way. For a scene the editor will not save, `--no-editable` (or `"editable": false` on the `node_set` and `instance_override` ops) writes the override without the line.
+
+## Add a node inside the instance
+
+A node can be added under a node the instance brought, which is how a weapon goes in a model's hand or a badge on a component's icon:
+
+```bash
+godot-cli scene node add scenes/main.tscn \
+  --parent /root/Main/HUD/Bar --name Lives --type Label --project-root .
+```
+
+`node_add` and `instance_add` in a patch take the same parent. The section is what the editor writes for it, with the parent's path, the ids that lead to the parent, and the new node's place among the children the instance already has:
+
+```
+[node name="Lives" type="Label" parent="HUD/Bar" parent_id_path=PackedInt32Array(200, 20) index="2" unique_id=1463346331]
+```
+
+`--index 0` puts it first. A name the instance already has under that parent is refused as `duplicate_node_name`, since a section with a `type` and that name would be the second node described above, and the hint says how to change the one that is there. A parent the instanced scene does not have is `parent_not_found`, with the paths it does have.
 
 Reach for this when the alternative is a copy of the component, and prefer an `@export` on the component's root when the value is something instances legitimately vary. To mark an instance editable as you add it, pass `--editable` to `scene instance add`.
 

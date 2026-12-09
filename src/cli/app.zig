@@ -68,8 +68,16 @@ pub const App = struct {
                 return .success;
             }
 
+            // `help "uid cache list"` arrives as one argument from a shell
+            // that does not split a variable; read it as the words it holds.
+            var help_path: std.ArrayList([]const u8) = .empty;
+            defer help_path.deinit(self.allocator);
+            for (inv.positionals) |positional| {
+                var words = std.mem.tokenizeScalar(u8, positional, ' ');
+                while (words.next()) |word| help_path.append(self.allocator, word) catch {};
+            }
             var stdout_file_writer = std.Io.File.Writer.initStreaming(std.Io.File.stdout(), self.io, &stdout_buffer);
-            help.printCommandHelp(self.allocator, &stdout_file_writer.interface, self.root, inv.positionals) catch |err| {
+            help.printCommandHelp(self.allocator, &stdout_file_writer.interface, self.root, help_path.items) catch |err| {
                 const failure: emit.Failure = switch (err) {
                     error.UnknownCommand => .{
                         .kind = "unknown_command",
@@ -179,7 +187,22 @@ pub const App = struct {
     fn runHandler(self: *const App, command: *const spec.CommandSpec, handler: spec.CommandHandler, ctx: *anyopaque, inv: *const spec.Invocation) anyerror!spec.Result {
         write_notes.reset();
         try @import("../commands/scene.zig").snapshotBeforeWrite(self, command, inv);
-        var result = try handler(ctx, inv);
+        var result = handler(ctx, inv) catch |err| {
+            // A handler that finds its file argument missing says only that
+            // the call is incomplete; name the argument, as the failure's
+            // message promises details do.
+            if (err == error.Usage and !error_details.pending()) {
+                for (command.positionals, 0..) |positional, index| {
+                    if (!positional.required or index < inv.positionals.len) continue;
+                    error_details.record(.{
+                        .field = positional.name,
+                        .hint = std.fmt.allocPrint(self.allocator, "<{s}> is missing: {s}. It goes before the options, as the usage line of --help shows", .{ positional.name, positional.description }) catch null,
+                    });
+                    break;
+                }
+            }
+            return err;
+        };
         const notes = write_notes.take();
         if (notes.len > 0) {
             result.messages = try std.mem.concat(self.allocator, []const u8, &.{ result.messages, notes });
@@ -329,6 +352,15 @@ pub fn failureFromHandlerError(allocator: std.mem.Allocator, err: anyerror) emit
         if (error_details.takeJson(allocator) catch null) |details| {
             failure.kind = "node_not_found";
             failure.message = "no such node in this scene file";
+            failure.details = .{ .object = details };
+        }
+    }
+    // Only with details: a bare one of these keeps the kind it always had.
+    if (std.mem.eql(u8, name, "DuplicateNodeName") or std.mem.eql(u8, name, "ParentNotFound")) {
+        if (error_details.takeJson(allocator) catch null) |details| {
+            const duplicate = std.mem.eql(u8, name, "DuplicateNodeName");
+            failure.kind = if (duplicate) "duplicate_node_name" else "parent_not_found";
+            failure.message = if (duplicate) "the parent already has a node with that name" else "no node at the parent path";
             failure.details = .{ .object = details };
         }
     }

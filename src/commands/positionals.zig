@@ -55,6 +55,9 @@ pub const uid_id = [_]spec.PositionalSpec{
 pub const uid_text = [_]spec.PositionalSpec{
     .{ .name = "uid", .description = "uid:// text to decode" },
 };
+pub const autoload_names = [_]spec.PositionalSpec{
+    .{ .name = "names", .variadic = true, .description = "One or more autoload names, as project autoload list gives them" },
+};
 pub const catalog_id = [_]spec.PositionalSpec{
     .{ .name = "id", .description = "Catalog entry id, e.g. ui/button" },
 };

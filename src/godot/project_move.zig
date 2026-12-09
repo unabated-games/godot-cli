@@ -34,6 +34,12 @@ pub const Result = struct {
     ids_renamed: usize = 0,
     manifests_updated: usize,
     settings_updated: usize,
+    /// Literals of the old path in scripts and shaders: `preload("res://...")`,
+    /// `load(...)`, a path after `extends`, a constant holding the path.
+    script_references: usize = 0,
+    /// Properties in scenes and resources holding the old path as a plain
+    /// string, as an `@export_file` variable does.
+    path_strings: usize = 0,
     changed_files: [][]const u8,
 
     pub fn deinit(self: *Result, allocator: std.mem.Allocator) void {
@@ -271,6 +277,8 @@ pub fn moveResource(
     var ids_renamed: usize = 0;
     var references: usize = 0;
     var manifests_updated: usize = 0;
+    var script_references: usize = 0;
+    var path_strings: usize = 0;
     for (files.items) |file_path| {
         if (std.mem.endsWith(u8, file_path, ".manifest.json")) {
             if (try manifestPointsAt(allocator, io, file_path, from)) {
@@ -287,14 +295,60 @@ pub fn moveResource(
             }
             continue;
         }
+        if (isScriptFile(file_path)) {
+            // A script names a file by path and nothing else, so a move that
+            // left these alone left the game unable to start.
+            const source = std.Io.Dir.cwd().readFileAlloc(io, file_path, allocator, .unlimited) catch continue;
+            defer allocator.free(source);
+            var text: []const u8 = source;
+            var count: usize = 0;
+            const whole = try replacePathLiterals(allocator, text, from, to);
+            defer if (whole) |value| allocator.free(value.text);
+            if (whole) |value| {
+                text = value.text;
+                count += value.count;
+            }
+            // GDScript reads preload("enemy.gd") from the script's own
+            // folder, so the same file has a different name in each script
+            // that names it that way, and the script's own move changes
+            // what every such name means.
+            var relative: ?Rewritten = null;
+            defer if (relative) |value| allocator.free(value.text);
+            if (std.mem.endsWith(u8, file_path, ".gd")) {
+                const is_moved = sameFile(file_path, to_fs) or sameFile(file_path, from_fs);
+                const script_res = if (is_moved) from else try resPathOf(allocator, project_root, file_path);
+                defer if (!is_moved) allocator.free(script_res);
+                const moved_dir = is_moved and !std.mem.eql(u8, resDir(from), resDir(to));
+                relative = try replaceRelativeLiterals(allocator, text, resDir(script_res), from, to, moved_dir);
+                if (relative) |value| {
+                    text = value.text;
+                    count += value.count;
+                }
+            }
+            if (count == 0) continue;
+            if (!dry_run) std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file_path, .data = text }) catch return error.Io;
+            script_references += count;
+            try changed.append(allocator, try allocator.dupe(u8, file_path));
+            continue;
+        }
         var doc = document.parseFile(allocator, io, file_path) catch continue;
         defer doc.deinit(allocator);
         const count = text_batch.retargetExtResourcePaths(&doc, allocator, from, to) catch return error.OutOfMemory;
-        if (count == 0) continue;
+        var strings: usize = 0;
+        for (doc.sections.items) |*section| {
+            for (section.properties.items) |*property| {
+                const rewritten = try replacePathLiterals(allocator, property.raw, from, to) orelse continue;
+                allocator.free(property.raw);
+                property.raw = rewritten.text;
+                strings += rewritten.count;
+            }
+        }
+        if (count == 0 and strings == 0) continue;
         if (rename_ids) ids_renamed += renameIdsForMovedFile(allocator, &doc, to) catch 0;
         if (!dry_run) writer.writeFile(allocator, file_path, &doc, null) catch return error.Io;
         files_changed += 1;
         references += count;
+        path_strings += strings;
         try changed.append(allocator, try allocator.dupe(u8, file_path));
     }
 
@@ -341,6 +395,8 @@ pub fn moveResource(
         .ids_renamed = ids_renamed,
         .manifests_updated = manifests_updated,
         .settings_updated = settings_updated,
+        .script_references = script_references,
+        .path_strings = path_strings,
         .changed_files = try changed.toOwnedSlice(allocator),
     };
 }
@@ -355,8 +411,177 @@ fn manifestPointsAt(allocator: std.mem.Allocator, io: std.Io, manifest_path: []c
     return scene == .string and std.mem.eql(u8, scene.string, from);
 }
 
-/// `.tscn`, `.tres`, and `*.manifest.json` under the project, skipping `.godot/`
-/// and dot-directories.
+fn isScriptFile(path: []const u8) bool {
+    for ([_][]const u8{ ".gd", ".cs", ".gdshader", ".gdshaderinc" }) |suffix| {
+        if (std.mem.endsWith(u8, path, suffix)) return true;
+    }
+    return false;
+}
+
+const Rewritten = struct { text: []u8, count: usize };
+
+/// `text` with every string literal that is exactly `from` (in double or
+/// single quotes) made `to`; null when there is none. Only a whole literal
+/// counts: `"res://ui/menu.tscn"` moves, and neither `"res://ui/menu.tscn.bak"`
+/// nor a path built from pieces is touched.
+fn replacePathLiterals(allocator: std.mem.Allocator, text: []const u8, from: []const u8, to: []const u8) Error!?Rewritten {
+    if (std.mem.indexOf(u8, text, from) == null) return null;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var count: usize = 0;
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, text, at, from)) |found| {
+        const end = found + from.len;
+        const quote: u8 = if (found > 0) text[found - 1] else 0;
+        const whole = (quote == '"' or quote == '\'') and end < text.len and text[end] == quote;
+        try out.appendSlice(allocator, text[at..found]);
+        try out.appendSlice(allocator, if (whole) to else from);
+        if (whole) count += 1;
+        at = end;
+    }
+    if (count == 0) {
+        out.deinit(allocator);
+        return null;
+    }
+    try out.appendSlice(allocator, text[at..]);
+    return .{ .text = try out.toOwnedSlice(allocator), .count = count };
+}
+
+/// Whether two filesystem paths name one file, whichever slash they use and
+/// with or without a leading `./`.
+fn sameFile(a_in: []const u8, b_in: []const u8) bool {
+    const a = if (std.mem.startsWith(u8, a_in, "./") or std.mem.startsWith(u8, a_in, ".\\")) a_in[2..] else a_in;
+    const b = if (std.mem.startsWith(u8, b_in, "./") or std.mem.startsWith(u8, b_in, ".\\")) b_in[2..] else b_in;
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if ((if (x == '\\') '/' else x) != (if (y == '\\') '/' else y)) return false;
+    }
+    return true;
+}
+
+/// `res://a/b` from `res://a/b/c.gd`; `res://` for a file at the root.
+fn resDir(res_path: []const u8) []const u8 {
+    const slash = std.mem.lastIndexOfScalar(u8, res_path, '/') orelse return res_path;
+    return if (slash < "res://".len) "res://" else res_path[0..slash];
+}
+
+/// The `res://` path of a file given by its filesystem path under the project.
+fn resPathOf(allocator: std.mem.Allocator, project_root: []const u8, file_path: []const u8) Error![]u8 {
+    var rel = file_path;
+    if (std.mem.startsWith(u8, rel, project_root)) rel = rel[project_root.len..];
+    rel = std.mem.trimStart(u8, rel, "/\\");
+    const out = try std.fmt.allocPrint(allocator, "res://{s}", .{rel});
+    std.mem.replaceScalar(u8, out, '\\', '/');
+    return out;
+}
+
+/// `literal` read from `base_dir`, as GDScript reads a path with no scheme;
+/// null when it climbs above the project.
+fn resolveRelative(allocator: std.mem.Allocator, base_dir: []const u8, literal: []const u8) Error!?[]u8 {
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(allocator);
+    var base = std.mem.splitScalar(u8, base_dir["res://".len..], '/');
+    while (base.next()) |part| if (part.len != 0) try parts.append(allocator, part);
+    var rest = std.mem.splitScalar(u8, literal, '/');
+    while (rest.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) {
+            if (parts.items.len == 0) return null;
+            _ = parts.pop();
+            continue;
+        }
+        try parts.append(allocator, part);
+    }
+    const joined = try std.mem.join(allocator, "/", parts.items);
+    defer allocator.free(joined);
+    return try std.fmt.allocPrint(allocator, "res://{s}", .{joined});
+}
+
+/// The paths a script gives with no `res://`, in `preload(...)`, `load(...)`
+/// and after `extends`, read from `base_dir`. One that is `from` becomes
+/// `to`. With `absolutize`, for the script that is itself moving to another
+/// folder, every other one is written out in full, since its meaning would
+/// change with the script's place. Null when nothing changes.
+fn replaceRelativeLiterals(allocator: std.mem.Allocator, text: []const u8, base_dir: []const u8, from: []const u8, to: []const u8, absolutize: bool) Error!?Rewritten {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var count: usize = 0;
+    var at: usize = 0;
+    var index: usize = 0;
+    while (index < text.len) : (index += 1) {
+        const quote = text[index];
+        if (quote != '"' and quote != '\'') continue;
+        const close = std.mem.indexOfScalarPos(u8, text, index + 1, quote) orelse break;
+        const literal = text[index + 1 .. close];
+        defer index = close;
+        if (literal.len == 0 or literal[0] == '/' or std.mem.indexOf(u8, literal, "://") != null or std.mem.indexOfScalar(u8, literal, '\n') != null) continue;
+        const before = std.mem.trimEnd(u8, text[0..index], " \t");
+        const called = std.mem.endsWith(u8, before, "preload(") or std.mem.endsWith(u8, before, "load(") or std.mem.endsWith(u8, before, "extends");
+        if (!called) continue;
+        const resolved = try resolveRelative(allocator, base_dir, literal) orelse continue;
+        defer allocator.free(resolved);
+        const replacement: []const u8 = if (std.mem.eql(u8, resolved, from)) to else if (absolutize) resolved else continue;
+        try out.appendSlice(allocator, text[at .. index + 1]);
+        try out.appendSlice(allocator, replacement);
+        at = close;
+        count += 1;
+    }
+    if (count == 0) {
+        out.deinit(allocator);
+        return null;
+    }
+    try out.appendSlice(allocator, text[at..]);
+    return .{ .text = try out.toOwnedSlice(allocator), .count = count };
+}
+
+test "a path a script gives from its own folder follows the file, and the script" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\extends "base.gd"
+        \\const Enemy = preload("enemy.gd")
+        \\var boss = load('../bosses/boss.tscn')
+        \\var name = "enemy.gd"
+        \\var other = preload("res://actors/enemy.gd")
+        \\
+    ;
+    // The file moves and the script stays.
+    const target = (try replaceRelativeLiterals(allocator, source, "res://actors", "res://actors/enemy.gd", "res://foes/enemy.gd", false)).?;
+    defer allocator.free(target.text);
+    try std.testing.expectEqual(@as(usize, 1), target.count);
+    try std.testing.expect(std.mem.indexOf(u8, target.text, "preload(\"res://foes/enemy.gd\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, target.text, "var name = \"enemy.gd\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, target.text, "extends \"base.gd\"") != null);
+    // The script moves to another folder: every such path is written in full.
+    const moved = (try replaceRelativeLiterals(allocator, source, "res://actors", "res://actors/spawner.gd", "res://scripts/spawner.gd", true)).?;
+    defer allocator.free(moved.text);
+    try std.testing.expectEqual(@as(usize, 3), moved.count);
+    try std.testing.expect(std.mem.indexOf(u8, moved.text, "extends \"res://actors/base.gd\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, moved.text, "preload(\"res://actors/enemy.gd\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, moved.text, "load('res://bosses/boss.tscn')") != null);
+    try std.testing.expect(std.mem.indexOf(u8, moved.text, "var name = \"enemy.gd\"") != null);
+    try std.testing.expect((try replaceRelativeLiterals(allocator, "var a = preload(\"../../x.gd\")", "res://actors", "res://a.gd", "res://b.gd", true)) == null);
+}
+
+test "only a whole path literal is repointed" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\const Menu = preload("res://ui/menu.tscn")
+        \\var other = load('res://ui/menu.tscn')
+        \\var backup = "res://ui/menu.tscn.bak"
+        \\var built = "res://ui/" + "menu.tscn"
+        \\
+    ;
+    const rewritten = (try replacePathLiterals(allocator, source, "res://ui/menu.tscn", "res://screens/menu.tscn")).?;
+    defer allocator.free(rewritten.text);
+    try std.testing.expectEqual(@as(usize, 2), rewritten.count);
+    try std.testing.expect(std.mem.indexOf(u8, rewritten.text, "preload(\"res://screens/menu.tscn\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rewritten.text, "load('res://screens/menu.tscn')") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rewritten.text, "\"res://ui/menu.tscn.bak\"") != null);
+    try std.testing.expect((try replacePathLiterals(allocator, "x = \"res://ui/menu.tscn.bak\"", "res://ui/menu.tscn", "res://a.tscn")) == null);
+}
+
+/// `.tscn`, `.tres`, scripts, shaders and `*.manifest.json` under the project,
+/// skipping `.godot/` and dot-directories.
 fn collectFiles(allocator: std.mem.Allocator, io: std.Io, dir_path: []const u8, out: *std.ArrayList([]const u8)) Error!void {
     var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return error.Io;
     defer dir.close(io);
@@ -373,7 +598,7 @@ fn collectFiles(allocator: std.mem.Allocator, io: std.Io, dir_path: []const u8, 
                 allocator.free(child);
             },
             .file => {
-                if (std.mem.endsWith(u8, entry.name, ".tscn") or std.mem.endsWith(u8, entry.name, ".tres") or std.mem.endsWith(u8, entry.name, ".manifest.json")) {
+                if (std.mem.endsWith(u8, entry.name, ".tscn") or std.mem.endsWith(u8, entry.name, ".tres") or std.mem.endsWith(u8, entry.name, ".manifest.json") or isScriptFile(entry.name)) {
                     try out.append(allocator, child);
                 } else allocator.free(child);
             },

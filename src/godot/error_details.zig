@@ -24,6 +24,11 @@ pub const Detail = struct {
 threadlocal var last: ?Detail = null;
 threadlocal var current_op: ?[]const u8 = null;
 
+/// Whether a failure has recorded what was at fault.
+pub fn pending() bool {
+    return last != null;
+}
+
 /// Set by the op dispatcher so field errors can name the op without every
 /// helper taking it as a parameter.
 pub fn setCurrentOp(op: ?[]const u8) void {

@@ -104,6 +104,94 @@ pub fn readSidecarUid(allocator: std.mem.Allocator, io: std.Io, fs_path: []const
 /// different value. A component copied between projects carries the old
 /// project's UIDs, and Godot warns on every load until they are corrected.
 /// Returns how many were changed.
+/// Write a `.uid` file beside each script or shader the scene names with a
+/// uid when the file has none. Godot makes that file on its next import, with
+/// a uid hashed from the file's bytes at that moment; when the script has
+/// been edited since the scene was written the two no longer agree, and the
+/// scene loads with "invalid UID, using text path instead". With the file
+/// written now, Godot keeps the uid the scene carries. Returns the `res://`
+/// paths given one.
+pub fn writeMissingSidecars(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    project_root: []const u8,
+    doc: *const @import("text_format/document.zig").Document,
+) Error![]const []const u8 {
+    var written: std.ArrayList([]const u8) = .empty;
+    for (doc.sections.items) |*section| {
+        if (!std.mem.eql(u8, section.header.name, "ext_resource")) continue;
+        const res_path = section.header.getString("path") orelse continue;
+        const declared = section.header.getString("uid") orelse continue;
+        const sidecar_kind = for ([_][]const u8{ ".gd", ".gdshader", ".gdshaderinc" }) |suffix| {
+            if (std.mem.endsWith(u8, res_path, suffix)) break true;
+        } else false;
+        if (!sidecar_kind) continue;
+        const fs_path = try project_config.resPathToFilesystem(allocator, project_root, res_path) orelse continue;
+        defer allocator.free(fs_path);
+        std.Io.Dir.cwd().access(io, fs_path, .{}) catch continue;
+        const sidecar = std.fmt.allocPrint(allocator, "{s}.uid", .{fs_path}) catch return error.OutOfMemory;
+        defer allocator.free(sidecar);
+        if (std.Io.Dir.cwd().access(io, sidecar, .{})) |_| continue else |_| {}
+        // Only the uid this project gives the file is worth pinning.
+        const current = (try resolveExtResourceUid(allocator, io, project_root, res_path)) orelse continue;
+        defer allocator.free(current);
+        if (!std.mem.eql(u8, current, declared)) continue;
+        const text = std.fmt.allocPrint(allocator, "{s}\n", .{declared}) catch return error.OutOfMemory;
+        defer allocator.free(text);
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = sidecar, .data = text }) catch continue;
+        written.append(allocator, allocator.dupe(u8, res_path) catch return error.OutOfMemory) catch return error.OutOfMemory;
+    }
+    return written.items;
+}
+
+/// Add to Godot's uid cache the files this scene names that the cache does
+/// not know yet: the scene itself, by the uid in its header, and each
+/// `ext_resource` whose file carries the uid the line gives it. Godot follows
+/// a uid through that cache, and a file made since the last import is not in
+/// it, so a run with no import in between loads it by path and warns
+/// "invalid UID, using text path instead". Godot's next scan writes the same
+/// entries. Does nothing when the project has no cache yet, and leaves alone
+/// a uid or a path the cache already holds. Returns how many it added.
+pub fn addToCache(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    project_root: []const u8,
+    doc: *const @import("text_format/document.zig").Document,
+    own_res_path: ?[]const u8,
+) Error!usize {
+    const cache_path = uid_cache.defaultCachePath(allocator, project_root) catch return 0;
+    defer allocator.free(cache_path);
+    var cache = uid_cache.loadFromFile(allocator, io, cache_path) catch return 0;
+    defer cache.deinit(allocator);
+
+    var added: usize = 0;
+    for (doc.sections.items, 0..) |*section, index| {
+        const uid_text = section.header.getString("uid") orelse continue;
+        var res_path: []const u8 = undefined;
+        if (index == 0 and (std.mem.eql(u8, section.header.name, "gd_scene") or std.mem.eql(u8, section.header.name, "gd_resource"))) {
+            res_path = own_res_path orelse continue;
+        } else if (std.mem.eql(u8, section.header.name, "ext_resource")) {
+            res_path = section.header.getString("path") orelse continue;
+            if (!std.mem.startsWith(u8, res_path, "res://")) continue;
+            // Only the uid the file itself carries is worth telling Godot.
+            const recorded = (try resolveRecordedExtResourceUid(allocator, io, project_root, res_path)) orelse continue;
+            defer allocator.free(recorded);
+            if (!std.mem.eql(u8, recorded, uid_text)) continue;
+        } else continue;
+        const id = resource_uid.textToId(uid_text);
+        if (id == resource_uid.invalid_id) continue;
+        if (cache.hasId(id) or cache.idForPath(res_path) != null) continue;
+        const owned = allocator.dupe(u8, res_path) catch return error.OutOfMemory;
+        cache.entries.append(allocator, .{ .id = id, .path = owned }) catch {
+            allocator.free(owned);
+            return error.OutOfMemory;
+        };
+        added += 1;
+    }
+    if (added != 0) uid_cache.saveToFile(allocator, io, cache_path, cache.entries.items) catch return 0;
+    return added;
+}
+
 pub fn refreshExtResourceUids(
     allocator: std.mem.Allocator,
     io: std.Io,

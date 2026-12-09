@@ -121,6 +121,18 @@ frame as well as the log, because a run can pass with a broken layout. To prove
 a button works, click it:
   godot-cli project run --project-root . --frames 30 \
     --click <node path>@20 --json
+
+To prove a value, assert it: --expect fails the run when the running game
+holds something else, and --read returns what is there (a property, or a
+node's class and children). Both work with --headless:
+  godot-cli project run --project-root . --frames 30 \
+    --expect '<node path>:<property>[@frame]=<value>' --json
+A method with no arguments is called by writing its (), as in
+:get_child_count()=2, and <node path>=absent asserts a node is gone.
+
+A node inside an instanced scene or an imported model is changed, or given a
+child, by its full path (/root/Main/HUD/Bar/Label), in the scene that
+instances it. Never copy the component to change one value.
 ```
 
 Add the [Godot basics]({{ base_url }}/how-to/godot-basics/) to the same file if the agent is new to Godot; the layout mistakes in the trials came from not knowing them, not from ignoring the rules.

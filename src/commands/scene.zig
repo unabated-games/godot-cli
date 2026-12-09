@@ -8,17 +8,20 @@ const catalog_add = @import("../godot/catalog_add.zig");
 const catalog_cmd = @import("catalog.zig");
 const uid_cache = @import("../godot/uid_cache.zig");
 const class_info = @import("../godot/class_info.zig");
+const placement_fold = @import("../godot/placement_fold.zig");
 const text_format = @import("../godot/text_format/root.zig");
 const write_notes = @import("../godot/write_notes.zig");
 const node_refs = @import("../godot/node_refs.zig");
 const id_validate = @import("../godot/id_validate.zig");
 const id_session = @import("../godot/id_session.zig");
+const binary_scene = @import("../godot/binary_scene.zig");
 const project_config = @import("../godot/project_config.zig");
 const variant = @import("../godot/variant/root.zig");
 const node_tree = @import("../godot/node_tree.zig");
 const scene_edit = @import("../godot/scene_edit.zig");
 const scene_refs = @import("../godot/scene_refs.zig");
 const scene_resources = @import("../godot/scene_resources.zig");
+const instance_tree = @import("../godot/instance_tree.zig");
 const scene_instance = @import("../godot/scene_instance.zig");
 const resource_uid_lookup = @import("../godot/resource_uid_lookup.zig");
 const scene_patch = @import("../godot/scene_patch.zig");
@@ -269,8 +272,112 @@ fn prepareSaveOptions(cli: *const app_mod.App, inv: *const spec.Invocation, outp
 /// but trial 37 only found out by validating after the write.
 /// The same for a connection the write adds whose receiver has no method by
 /// that name (trial 41 connected `_on_sitt` in a dry run unwarned), when
-/// --project-root lets the scripts be read.
+/// --project-root lets the scripts be read, and for a node reference the
+/// write leaves pointing at no node or at one of the wrong class.
 fn noteWriteIssues(cli: *const app_mod.App, inv: *const spec.Invocation, output_path: []const u8, doc: *text_format.document.Document) !void {
+    // A 3D node stores its placement as transform and nothing else, so
+    // position, rotation and scale written on one become that line, as they
+    // would at the next save in the editor.
+    // Only on the nodes this write placed: a line the file already had is
+    // the caller's, and rewriting it would put a change in the diff that
+    // nobody asked for. `scene normalize` is the request to fold them all.
+    const untouched = try placementsOnDisk(cli, output_path, doc);
+    const fold_verb: []const u8 = if (inv.flag("dry-run")) "would write" else "wrote";
+    if (!inv.flag("no-prepare-save")) {
+        for (doc.sections.items, 0..) |*section, section_index| {
+            if (!std.mem.eql(u8, section.header.name, "node")) continue;
+            if (untouched[section_index]) continue;
+            const node_type = section.header.getString("type") orelse continue;
+            if (!class_info.descendsFrom(node_type, "Node3D")) continue;
+            const phrase = try placement_fold.placementPhrase(cli.allocator, section);
+            if (!(placement_fold.fold(cli.allocator, section) catch false)) continue;
+            try write_notes.add(cli.allocator, try cli.allocator.print("node {s}: {s} {s} as the one transform line a 3D node stores", .{ section.header.getString("name") orelse "?", fold_verb, phrase }));
+        }
+    }
+    // The same on a node another scene makes, where the placement that
+    // scene gave it is certain.
+    if (!inv.flag("no-prepare-save")) {
+        if (projectRootFrom(inv)) |root| {
+            const names: []const id_validate.FoldedNode = id_validate.foldOverridePlacements(cli.allocator, doc, .{ .project_root = root, .io = cli.io }, untouched) catch &.{};
+            for (names) |item| {
+                try write_notes.add(cli.allocator, try cli.allocator.print("node {s}: {s} {s} as the one transform line a 3D node stores, on top of the placement the instanced scene gives it", .{ item.name, fold_verb, item.lines }));
+            }
+        }
+    }
+    try noteDocumentIssues(cli, inv, output_path, doc);
+}
+
+/// Whether the scene has `[editable path=…]` for the instance at `path`
+/// (a viewport path, `/root/Main/HUD`).
+fn instanceIsEditable(doc: *const text_format.document.Document, path: []const u8) bool {
+    const root_end = std.mem.indexOfScalarPos(u8, path, "/root/".len, '/') orelse return false;
+    for (doc.sections.items) |section| {
+        if (!std.mem.eql(u8, section.header.name, "editable")) continue;
+        if (std.mem.eql(u8, section.header.getString("path") orelse continue, path[root_end + 1 ..])) return true;
+    }
+    return false;
+}
+
+/// The transform a 3D node of `before` folds to, with one more placement
+/// line set on it when `name` is given. Null when the node is not there or
+/// its placement cannot be folded with certainty.
+fn foldedTransformWith(cli: *const app_mod.App, before: *const text_format.document.Document, node_name: []const u8, parent: []const u8, name: ?[]const u8, value: ?[]const u8) !?[]const u8 {
+    var copy = try text_format.document.cloneDocument(cli.allocator, before);
+    for (copy.sections.items, 0..) |*section, index| {
+        if (!std.mem.eql(u8, section.header.name, "node")) continue;
+        if (!std.mem.eql(u8, section.header.getString("name") orelse "", node_name)) continue;
+        if (!std.mem.eql(u8, section.header.getString("parent") orelse "", parent)) continue;
+        if (name) |given| try text_format.document.setSectionProperty(&copy, cli.allocator, index, given, value.?);
+        const held = &copy.sections.items[index];
+        const folded = placement_fold.fold(cli.allocator, held) catch return null;
+        if (!folded and (try placement_fold.placementPhrase(cli.allocator, held)).len != 0) return null;
+        return id_validate.propertyValueOf(held, "transform") orelse "Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)";
+    }
+    return null;
+}
+
+/// Set by `scene normalize`, which is asked to write the file as a save
+/// would: every placement is folded, the ones the file came with included.
+var fold_every_placement: bool = false;
+
+/// The placement lines of a node section, as written, one after another.
+fn placementText(allocator: std.mem.Allocator, section: *const text_format.document.Section) ![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    for (section.properties.items) |line| {
+        const equals = std.mem.indexOfScalar(u8, line.raw, '=') orelse continue;
+        const name = std.mem.trim(u8, line.raw[0..equals], " \t");
+        if (!std.mem.eql(u8, name, "transform") and !placement_fold.isPlacement(name) and !placement_fold.isBlocker(name)) continue;
+        try text.appendSlice(allocator, std.mem.trim(u8, line.raw, " \t\r\n"));
+        try text.append(allocator, '\n');
+    }
+    return text.items;
+}
+
+/// For each section of `doc`, whether the file on disk already has that node
+/// with the same placement lines, so this write did not place it.
+fn placementsOnDisk(cli: *const app_mod.App, output_path: []const u8, doc: *const text_format.document.Document) ![]const bool {
+    const same = try cli.allocator.alloc(bool, doc.sections.items.len);
+    @memset(same, false);
+    if (fold_every_placement) return same;
+    const on_disk = text_format.document.parseFile(cli.allocator, cli.io, output_path) catch return same;
+    for (doc.sections.items, 0..) |*section, index| {
+        if (!std.mem.eql(u8, section.header.name, "node")) continue;
+        const now = try placementText(cli.allocator, section);
+        if (now.len == 0) continue;
+        const name = section.header.getString("name") orelse continue;
+        const parent = section.header.getString("parent") orelse "";
+        for (on_disk.sections.items) |*old| {
+            if (!std.mem.eql(u8, old.header.name, "node")) continue;
+            if (!std.mem.eql(u8, old.header.getString("name") orelse continue, name)) continue;
+            if (!std.mem.eql(u8, old.header.getString("parent") orelse "", parent)) continue;
+            same[index] = std.mem.eql(u8, try placementText(cli.allocator, old), now);
+            break;
+        }
+    }
+    return same;
+}
+
+fn noteDocumentIssues(cli: *const app_mod.App, inv: *const spec.Invocation, output_path: []const u8, doc: *text_format.document.Document) !void {
     const ctx: id_validate.ValidateContext = .{ .project_root = projectRootFrom(inv), .io = cli.io };
     // A node reference only loads when the node's header lists it, and
     // nothing a caller sets can put it there, so every write does.
@@ -288,6 +395,8 @@ fn noteWriteIssues(cli: *const app_mod.App, inv: *const spec.Invocation, output_
         try id_validate.unknownConnectionMethods(cli.allocator, doc, ctx),
         try id_validate.unknownScriptProperties(cli.allocator, doc, ctx),
         try id_validate.unknownThemeOverrides(cli.allocator, doc, ctx),
+        try id_validate.badReferenceTargets(cli.allocator, doc, ctx),
+        try id_validate.unstoredOverridePlacements(cli.allocator, doc, ctx),
     });
     if (after.len == 0) return;
     const before: []const id_validate.WriteNote = blk: {
@@ -297,14 +406,44 @@ fn noteWriteIssues(cli: *const app_mod.App, inv: *const spec.Invocation, output_
             try id_validate.unknownConnectionMethods(cli.allocator, &on_disk, ctx),
             try id_validate.unknownScriptProperties(cli.allocator, &on_disk, ctx),
             try id_validate.unknownThemeOverrides(cli.allocator, &on_disk, ctx),
+            try id_validate.badReferenceTargets(cli.allocator, &on_disk, ctx),
+            try id_validate.unstoredOverridePlacements(cli.allocator, &on_disk, ctx),
         });
     };
     for (after) |note| {
         const known = for (before) |old| {
             if (std.mem.eql(u8, old.key, note.key)) break true;
         } else false;
-        if (!known) try write_notes.add(cli.allocator, note.message);
+        if (known) continue;
+        // A note that names a command for this scene names the scene.
+        try write_notes.add(cli.allocator, if (std.mem.indexOf(u8, note.message, "<this scene>") == null) note.message else try std.mem.replaceOwned(u8, cli.allocator, note.message, "<this scene>", output_path));
     }
+}
+
+/// How many `[editable path=…]` sections the scene has, taken before a write
+/// so `editableAdded` can name the ones the write made.
+fn editableCount(doc: *const text_format.document.Document) usize {
+    var count: usize = 0;
+    for (doc.sections.items) |*section| {
+        if (std.mem.eql(u8, section.header.name, "editable")) count += 1;
+    }
+    return count;
+}
+
+/// The sections a write added past the first `before`, as text:
+/// `[editable path="HUD/Panel"]`, joined with "and". Each is an instance
+/// whose children the editor now shows.
+fn editableAdded(cli: *const app_mod.App, doc: *const text_format.document.Document, before: usize) ![]const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var seen: usize = 0;
+    for (doc.sections.items) |*section| {
+        if (!std.mem.eql(u8, section.header.name, "editable")) continue;
+        seen += 1;
+        if (seen <= before) continue;
+        try names.append(cli.allocator, try cli.allocator.print("[editable path=\"{s}\"]", .{section.header.getString("path") orelse ""}));
+    }
+    if (names.items.len == 0) return "[editable path=…]";
+    return std.mem.join(cli.allocator, " and ", names.items);
 }
 
 fn writeWithPrepare(cli: *const app_mod.App, inv: *const spec.Invocation, output_path: []const u8, doc: *text_format.document.Document) !void {
@@ -315,14 +454,42 @@ fn writeWithPrepare(cli: *const app_mod.App, inv: *const spec.Invocation, output
     if (!inv.flag("no-prepare-save")) {
         if (projectRootFrom(inv)) |root| {
             _ = resource_uid_lookup.refreshExtResourceUids(cli.allocator, cli.io, root, doc) catch 0;
+            // A script Godot has not imported yet has no .uid file, and the
+            // uid Godot would make for it later depends on its bytes then.
+            if (!inv.flag("dry-run")) {
+                const pinned: []const []const u8 = resource_uid_lookup.writeMissingSidecars(cli.allocator, cli.io, root, doc) catch &.{};
+                for (pinned) |res_path| {
+                    try write_notes.add(cli.allocator, try cli.allocator.print("wrote {s}.uid with the uid this scene gives {s}, so Godot keeps that uid when it first imports the file, even if the file is edited before then", .{ res_path, res_path }));
+                }
+            }
         }
     }
     var prepare = try prepareSaveOptions(cli, inv, output_path);
     defer prepare.deinit(cli.allocator);
+    try prepareAndFill(cli, inv, doc, prepare.options);
     try text_format.writer.writeFile(cli.allocator, output_path, doc, prepare.options);
     if (!inv.flag("dry-run")) {
         try prepare.persistSession(cli.allocator);
+        // Godot follows a uid through its cache, which knows nothing made
+        // since the last import; tell it what this scene names.
+        if (!inv.flag("no-prepare-save")) {
+            if (projectRootFrom(inv)) |root| {
+                const own = project_config.filesystemToResPath(cli.allocator, root, output_path) catch null;
+                const added = resource_uid_lookup.addToCache(cli.allocator, cli.io, root, doc, own) catch 0;
+                if (added != 0) try write_notes.add(cli.allocator, try cli.allocator.print("added {d} uid(s) to Godot's uid cache (.godot/uid_cache.bin), so a run with no import in between finds by uid what this scene names", .{added}));
+            }
+        }
     }
+}
+
+/// The save preparation, then the one thing that has to wait for it: a node
+/// under an instance the same write added gets its `parent_id_path` once
+/// that instance has an id.
+fn prepareAndFill(cli: *const app_mod.App, inv: *const spec.Invocation, doc: *text_format.document.Document, options: ?text_format.save_prepare.SaveOptions) !void {
+    const save_options = options orelse return;
+    try text_format.save_prepare.prepareDocument(cli.allocator, doc, save_options);
+    if (!save_options.assign_node_unique_ids) return;
+    _ = try scene_instance.fillIdPaths(cli.allocator, doc, .{ .project_root = projectRootFrom(inv), .io = cli.io });
 }
 
 /// The project's UID cache, when it can be read.
@@ -380,6 +547,11 @@ fn validateHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind_for_comman
     try setup.load(cli, inv, path);
 
     const report = try id_validate.validateDocument(cli.allocator, &doc, setup.ctx);
+    // A message that names a command for this scene names the scene.
+    for (report.issues.items) |*issue| {
+        if (std.mem.indexOf(u8, issue.message, "<this scene>") == null) continue;
+        issue.message = try std.mem.replaceOwned(u8, cli.allocator, issue.message, "<this scene>", path);
+    }
 
     const issues = try buildIssuesJson(cli, &report);
     var data: std.json.ObjectMap = .{};
@@ -515,13 +687,20 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
             // in the editor once the instance's children are editable.
             const instance = scene_connections.instanceAncestor(&list, node_path) orelse return missingNode(cli, &list, "node", node_path);
             if (given.len == 0) return missingNode(cli, &list, "node", node_path);
-            const made = try scene_instance.ensureChildSection(cli.allocator, &doc, .{ .project_root = projectRootFrom(inv), .io = cli.io }, instance.path, node_path[instance.path.len + 1 ..], true);
+            const editable_before = editableCount(&doc);
+            const made = try scene_instance.ensureChildSection(cli.allocator, &doc, .{ .project_root = projectRootFrom(inv), .io = cli.io }, instance.path, node_path[instance.path.len + 1 ..], !inv.flag("no-editable"));
             if (made.class.len != 0) child_class = made.class;
-            instance_note = try cli.allocator.print("{s} is inside the instance at {s}, so the value is written as an override of that node{s}{s}", .{
+            instance_note = try cli.allocator.print("{s} is inside the instance at {s}, so the value is written as an override of that node{s}{s}{s}", .{
                 node_path,
                 instance.path,
-                if (made.marked_editable) ", and the instance is now marked editable ([editable path=…]), which the editor needs to show it" else "",
-                if (made.checked) "" else "; the instanced scene was not read, so the node is taken on trust (--project-root lets it be checked)",
+                if (made.marked_editable)
+                    try cli.allocator.print(", and the scene gains {s}, which the editor needs to show the node", .{try editableAdded(cli, &doc, editable_before)})
+                else if (inv.flag("no-editable") and !instanceIsEditable(&doc, instance.path))
+                    "; --no-editable left the instance unmarked, so the game loads the override and a save in the editor drops it"
+                else
+                    "",
+                if (made.checked) "" else "; ",
+                if (made.checked) "" else scene_instance.unreadNote(projectRootFrom(inv) != null),
             });
             break :blk try scene_edit.findNodeSectionIndex(cli.allocator, &doc, node_path);
         }
@@ -575,6 +754,9 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
     // `--value 3` on a float lands as `3.0`. Trial 37 could only see that by
     // diffing afterwards.
     var first_written: []const u8 = "";
+    var written_rows = std.json.Array.init(cli.allocator);
+    // The file as it is, for the text a dry run shows.
+    var doc_before = try text_format.document.cloneDocument(cli.allocator, &doc);
     for (pairs, 0..) |pair, index| {
         // A whole number reaches here without its `.0` when it came over
         // JSON, so a script's float takes it from the script's declaration.
@@ -584,7 +766,12 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
             null;
         const written_value = try formatPropertyValueForWrite(cli.allocator, pair.value, inv.flag("raw-value"), pair.name, child_class orelse doc.sections.items[section_index].header.getString("type"), script_float);
         try text_format.document.setSectionProperty(&doc, cli.allocator, section_index, pair.name, written_value);
-        if (index == 0) first_written = written_value else cli.allocator.free(written_value);
+        if (index == 0) first_written = written_value;
+        var written_row: std.json.ObjectMap = .{};
+        try written_row.put(cli.allocator, "property", .{ .string = pair.name });
+        try written_row.put(cli.allocator, "value", .{ .string = pair.value });
+        try written_row.put(cli.allocator, "written", .{ .string = written_value });
+        try written_rows.append(.{ .object = written_row });
     }
 
     // Taking a line out puts the property back at its default: the file
@@ -604,23 +791,33 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
 
     // Read before the write: a write can move a section it repairs.
     const section = doc.sections.items[section_index];
+    // Copied, since the write may rebuild the header these are read from.
+    const is_node_section = std.mem.eql(u8, section.header.name, "node");
+    const name_before = try cli.allocator.dupe(u8, section.header.getString("name") orelse "");
+    const parent_before = try cli.allocator.dupe(u8, section.header.getString("parent") orelse "");
     const output_path = inv.getOption("output") orelse input_path;
+    // The exact text of each section the write changes, as scene apply and
+    // scene normalize show it on a dry run.
+    var preview_sections: ?std.json.Array = null;
     if (!inv.flag("dry-run")) {
         try writeWithPrepare(cli, inv, output_path, &doc);
     } else {
-        try noteWriteIssues(cli, inv, output_path, &doc);
+        try prepareInMemory(cli, inv, output_path, &doc);
+        try prepareInMemory(cli, inv, output_path, &doc_before);
+        preview_sections = try changedSections(cli, &doc_before, &doc);
     }
 
+    const dry = inv.flag("dry-run");
     const set_text = if (pairs.len == 1)
-        try cli.allocator.print("updated {s} property {s}", .{ kind, pairs[0].name })
+        try cli.allocator.print("{s} {s} property {s}", .{ if (dry) "would update" else "updated", kind, pairs[0].name })
     else if (pairs.len > 1)
-        try cli.allocator.print("updated {d} {s} properties", .{ pairs.len, kind })
+        try cli.allocator.print("{s} {d} {s} properties", .{ if (dry) "would update" else "updated", pairs.len, kind })
     else
         "";
     const removed_text = if (removed.items.len == 1)
-        try cli.allocator.print("removed {s}", .{removed.items[0].string})
+        try cli.allocator.print("{s} {s}", .{ if (dry) "would remove" else "removed", removed.items[0].string })
     else if (removed.items.len > 1)
-        try cli.allocator.print("removed {d} properties", .{removed.items.len})
+        try cli.allocator.print("{s} {d} properties", .{ if (dry) "would remove" else "removed", removed.items.len })
     else if (absent.items.len > 0)
         "found no such line to remove"
     else
@@ -636,11 +833,64 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
     });
 
     var data: std.json.ObjectMap = .{};
+    var placement_unchanged_note: ?[]const u8 = null;
+    var summary_suffix: []const u8 = "";
     try data.put(cli.allocator, "path", .{ .string = output_path });
+    // property, value and written below are the first pair; these are all of them.
+    if (pairs.len > 1) try data.put(cli.allocator, "properties", .{ .array = written_rows });
+    if (preview_sections) |sections| try data.put(cli.allocator, "preview_sections", .{ .array = sections });
     if (pairs.len > 0) {
         try data.put(cli.allocator, "property", .{ .string = pairs[0].name });
         try data.put(cli.allocator, "value", .{ .string = pairs[0].value });
         try data.put(cli.allocator, "written", .{ .string = first_written });
+        // A placement set on a 3D node ends up inside its transform line;
+        // say what the file holds, since `written` is no longer a line in it.
+        if (is_node_section) {
+            const now: ?*const text_format.document.Section = for (doc.sections.items) |*candidate| {
+                if (!std.mem.eql(u8, candidate.header.name, "node")) continue;
+                if (!std.mem.eql(u8, candidate.header.getString("name") orelse "", name_before)) continue;
+                if (!std.mem.eql(u8, candidate.header.getString("parent") orelse "", parent_before)) continue;
+                break candidate;
+            } else null;
+            const transform_now: ?[]const u8 = if (now) |held| id_validate.propertyValueOf(held, "transform") else null;
+            var unchanged = std.json.Array.init(cli.allocator);
+            for (pairs, written_rows.items) |pair, *row| {
+                if (!placement_fold.isPlacement(pair.name) or std.mem.eql(u8, pair.name, "transform")) continue;
+                if (transform_now == null or id_validate.propertyValueOf(now.?, pair.name) != null) continue;
+                // The line named is not in the file; transform holds it.
+                _ = row.object.orderedRemove("written");
+                try row.object.put(cli.allocator, "stored_in", .{ .string = "transform" });
+                if (std.mem.eql(u8, pair.name, pairs[0].name)) {
+                    _ = data.orderedRemove("written");
+                    try data.put(cli.allocator, "stored_in", .{ .string = "transform" });
+                }
+                if (data.get("written_as") == null) {
+                    try data.put(cli.allocator, "written_as", .{ .string = try cli.allocator.print("transform = {s}", .{transform_now.?}) });
+                }
+                // Whether this one value moved the node at all: the file as
+                // it was, with and without it, folded the same way. Only for
+                // a node the scene makes, whose placement is all in its section.
+                if (now.?.header.getString("type") == null) continue;
+                const without = try foldedTransformWith(cli, &doc_before, name_before, parent_before, null, null) orelse continue;
+                const with = try foldedTransformWith(cli, &doc_before, name_before, parent_before, pair.name, pair.value) orelse continue;
+                if (std.mem.eql(u8, without, with)) try unchanged.append(.{ .string = pair.name });
+            }
+            if (unchanged.items.len != 0) {
+                try data.put(cli.allocator, "unchanged", .{ .array = unchanged });
+                var names: std.ArrayList([]const u8) = .empty;
+                for (unchanged.items) |item| try names.append(cli.allocator, item.string);
+                // Said on the fold's own note where there is one, so the
+                // result does not say "wrote scale" and "scale changed
+                // nothing" in two places.
+                const same = try std.mem.join(cli.allocator, " and ", names.items);
+                const on_note = try write_notes.amend(
+                    try cli.allocator.print("node {s}: ", .{name_before}),
+                    try cli.allocator.print("; {s} is what node {s} already had, so it changes nothing in that line", .{ same, name_before }),
+                );
+                if (!on_note) placement_unchanged_note = try cli.allocator.print("{s} is what node {s} already had, so setting it changes nothing in the transform line", .{ same, name_before });
+                summary_suffix = try cli.allocator.print(" ({s} changed nothing)", .{try std.mem.join(cli.allocator, " and ", names.items)});
+            }
+        }
     }
     try data.put(cli.allocator, "property_count", .{ .integer = @intCast(pairs.len) });
     if (removals.items.len > 0) {
@@ -651,12 +901,14 @@ fn setPropertyHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
     if (instance_note == null) try data.put(cli.allocator, "section_line", .{ .integer = @intCast(section.line) });
     if (instance_note != null) try data.put(cli.allocator, "instance_override", .{ .bool = true });
     try data.put(cli.allocator, "dry_run", .{ .bool = inv.flag("dry-run") });
-    try data.put(cli.allocator, "summary", .{ .string = summary });
+    try data.put(cli.allocator, "summary", .{ .string = try std.mem.concat(cli.allocator, u8, &.{ summary, summary_suffix }) });
 
-    const messages: []const []const u8 = if (instance_note) |note| try cli.allocator.dupe([]const u8, &.{note}) else &.{};
+    var result_messages: std.ArrayList([]const u8) = .empty;
+    if (instance_note) |note| try result_messages.append(cli.allocator, note);
+    if (placement_unchanged_note) |note| try result_messages.append(cli.allocator, note);
     return .{
         .data = .{ .object = data },
-        .messages = messages,
+        .messages = result_messages.items,
     };
 }
 
@@ -827,7 +1079,7 @@ fn prepareInMemory(cli: *const app_mod.App, inv: *const spec.Invocation, output_
     }
     var prepare = try prepareSaveOptions(cli, inv, output_path);
     defer prepare.deinit(cli.allocator);
-    if (prepare.options) |options| try text_format.save_prepare.prepareDocument(cli.allocator, doc, options);
+    try prepareAndFill(cli, inv, doc, prepare.options);
 }
 
 /// The exact text of each section `after` has that `before` does not: every
@@ -917,6 +1169,8 @@ fn normalizeHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []const 
 }
 
 fn sceneNormalizeHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
+    fold_every_placement = true;
+    defer fold_every_placement = false;
     return normalizeHandler(ctx, inv, "scene");
 }
 
@@ -952,6 +1206,18 @@ fn instanceRootType(cli: *const app_mod.App, project_root: []const u8, res_path:
     if (!std.mem.startsWith(u8, res_path, "res://")) return null;
     const relative = res_path["res://".len..];
     const full = std.fs.path.join(cli.allocator, &.{ project_root, relative }) catch return null;
+    // A model's scene is the binary one its import made.
+    if (binary_scene.isModelPath(res_path) or std.mem.endsWith(u8, res_path, ".scn")) {
+        var file: []const u8 = full;
+        if (binary_scene.isModelPath(res_path)) {
+            const imported = (binary_scene.importedPath(cli.allocator, cli.io, full) catch return null) orelse return null;
+            if (!std.mem.startsWith(u8, imported, "res://")) return null;
+            file = std.fs.path.join(cli.allocator, &.{ project_root, imported["res://".len..] }) catch return null;
+        }
+        const rows = binary_scene.readNodes(cli.allocator, cli.io, file) catch return null;
+        if (rows.len == 0 or rows[0].class.len == 0) return null;
+        return rows[0].class;
+    }
     const doc = text_format.document.parseFile(cli.allocator, cli.io, full) catch return null;
     var list = node_tree.collectNodes(cli.allocator, &doc) catch return null;
     defer list.deinit(cli.allocator);
@@ -1232,13 +1498,17 @@ fn sceneNodeAddHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Resul
     const node_type = inv.getOption("type") orelse return error.Usage;
 
     var doc = try text_format.document.parseFile(cli.allocator, cli.io, input_path);
+    const instance_ctx: instance_tree.Context = .{ .project_root = projectRootFrom(inv), .io = cli.io };
     const index: ?usize = if (inv.getOption("index")) |text| blk: {
         const wanted = std.fmt.parseInt(i64, text, 10) catch return error.Usage;
-        const others = try scene_edit.childCount(cli.allocator, &doc, parent_path, null);
+        const others = try scene_instance.foreignChildCount(cli.allocator, &doc, instance_ctx, parent_path) orelse
+            try scene_edit.childCount(cli.allocator, &doc, parent_path, null);
         break :blk scene_edit.resolveChildIndex(wanted, others) orelse return childIndexOutOfRange(cli.allocator, text, parent_path, others);
     } else null;
-    var added = try scene_edit.addNodeWithOptions(cli.allocator, &doc, parent_path, node_name, node_type, .{ .index = index });
+    const editable_before = editableCount(&doc);
+    var added = try scene_instance.addNode(cli.allocator, &doc, instance_ctx, parent_path, node_name, node_type, .{ .index = index });
     defer added.deinit(cli.allocator);
+    const editable_added = if (added.marked_editable) try editableAdded(cli, &doc, editable_before) else "";
 
     const property_pairs = try collectPropertyPairs(cli, inv, node_type);
     defer cli.allocator.free(property_pairs);
@@ -1260,9 +1530,7 @@ fn sceneNodeAddHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Resul
     } else {
         var prepare = try prepareSaveOptions(cli, inv, output_path);
         defer prepare.deinit(cli.allocator);
-        if (prepare.options) |options| {
-            try text_format.save_prepare.prepareDocument(cli.allocator, &doc, options);
-        }
+        try prepareAndFill(cli, inv, &doc, prepare.options);
     }
 
     var data: std.json.ObjectMap = .{};
@@ -1283,7 +1551,18 @@ fn sceneNodeAddHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Resul
         try cli.allocator.print("added {s} at {s}", .{ node_name, added.path });
     try data.put(cli.allocator, "summary", .{ .string = summary });
 
-    return .{ .data = .{ .object = data }, .messages = &.{} };
+    var messages: std.ArrayList([]const u8) = .empty;
+    if (added.inside_instance) {
+        try data.put(cli.allocator, "inside_instance", .{ .bool = true });
+        if (added.marked_editable) try data.put(cli.allocator, "marked_editable", .{ .bool = true });
+        try messages.append(cli.allocator, if (added.unchecked)
+            try cli.allocator.print("{s} is under an instance whose scene was not read (a model that project import has not imported yet, or no --project-root), so nothing checked that it is there: if it is not, Godot drops the new node on load with a \"has vanished\" error. project run with --read {s} shows whether it loaded", .{ parent_path, added.path })
+        else if (added.marked_editable)
+            try cli.allocator.print("{s} is a node an instanced scene brought, so the new node is written with that parent's path and its place among the children, and the scene gains {s}, which the editor needs to show the parent", .{ parent_path, editable_added })
+        else
+            try cli.allocator.print("{s} is a node an instanced scene brought, so the new node is written with that parent's path and its place among the children", .{parent_path}));
+    }
+    return .{ .data = .{ .object = data }, .messages = messages.items };
 }
 
 fn sceneNodeRemoveHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
@@ -1331,12 +1610,32 @@ fn sceneDescribeHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Resu
     var list = try node_tree.collectNodes(cli.allocator, &doc);
     defer list.deinit(cli.allocator);
 
+    // The tree the scene has once its instances are loaded says which
+    // sections override a node an instance brought, what class that node is,
+    // and which sections were meant to and are a second node instead.
+    const tree = try instance_tree.build(cli.allocator, &doc, .{ .project_root = project_root, .io = cli.io });
+    var redeclared_count: usize = 0;
+
     var nodes = std.json.Array.init(cli.allocator);
     for (list.nodes) |*node| {
         var row: std.json.ObjectMap = .{};
         try row.put(cli.allocator, "path", .{ .string = try cli.allocator.dupe(u8, node.path) });
         try row.put(cli.allocator, "name", .{ .string = try cli.allocator.dupe(u8, node.name) });
         var node_type = node.node_type;
+        if (tree) |*built| {
+            for (built.redeclared) |item| {
+                if (item.section_index != node.section_index) continue;
+                redeclared_count += 1;
+                try row.put(cli.allocator, "redeclared", .{ .bool = true });
+                try row.put(cli.allocator, "redeclares", .{ .string = try cli.allocator.print("{s}/{s}", .{ item.parent, item.name }) });
+            }
+            if (node.section_index < doc.sections.items.len and id_validate.isInstanceOverride(&doc.sections.items[node.section_index].header)) {
+                try row.put(cli.allocator, "override", .{ .bool = true });
+                if (try instance_tree.nodeOfSection(cli.allocator, built, node.section_index)) |inner| {
+                    if (inner.class.len != 0) node_type = inner.class;
+                }
+            }
+        }
         if (node.instance_path) |res_path| {
             try row.put(cli.allocator, "instance_of", .{ .string = "PackedScene" });
             try row.put(cli.allocator, "instance_path", .{ .string = try cli.allocator.dupe(u8, res_path) });
@@ -1408,7 +1707,12 @@ fn sceneDescribeHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Resu
     );
     try data.put(cli.allocator, "summary", .{ .string = summary });
 
-    return .{ .data = .{ .object = data }, .messages = &.{} };
+    var messages: std.ArrayList([]const u8) = .empty;
+    if (redeclared_count != 0) {
+        try data.put(cli.allocator, "redeclared_count", .{ .integer = @intCast(redeclared_count) });
+        try messages.append(cli.allocator, try cli.allocator.print("{d} node(s) here, marked redeclared, have a type and the name of a node an instanced scene already has (redeclares gives its path): Godot loads each as a second node, so the tree it builds has both, and the values set here are not on the instance's own node. scene validate reports them, and scene normalize rewrites them as overrides", .{redeclared_count}));
+    }
+    return .{ .data = .{ .object = data }, .messages = messages.items };
 }
 
 fn sceneConnectionListHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.Result {
@@ -1464,7 +1768,7 @@ fn ensureEditableForEndpoint(
     const marked = try scene_instance.ensureEditable(cli.allocator, doc, instance.path);
     if (marked) {
         try messages.append(cli.allocator, try cli.allocator.print(
-            "{s} is inside the instance at {s}, so the instance is now marked editable ([editable path=…]), which is what the editor does before you can connect one of its children",
+            "{s} is inside the instance at {s}, so that instance is now marked editable ([editable path=…]), which is what the editor does before you can connect one of its children",
             .{ endpoint, instance.path },
         ));
     }
@@ -1948,19 +2252,32 @@ fn retargetExtHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
 
     for (inv.positionals) |input_path| {
         var doc = try text_format.document.parseFile(cli.allocator, cli.io, input_path);
+        var doc_before = try text_format.document.cloneDocument(cli.allocator, &doc);
         const count = try text_format.batch.retargetExtResourcePaths(&doc, cli.allocator, from_path, to_path);
+        var preview: ?std.json.Array = null;
         if (count > 0) {
             files_changed += 1;
             total_retargeted += count;
             const output_path = inv.getOption("output") orelse input_path;
             if (!inv.flag("dry-run")) {
+                // The session's "before" copy, as every other write keeps
+                // one: this command takes several files, so the copy the
+                // dispatcher makes for a command's one file does not reach it.
+                if (projectRootFrom(inv)) |root| {
+                    if (try project_config.filesystemToResPath(cli.allocator, root, input_path)) |res| try sessionSnapshotAs(cli, root, input_path, res);
+                }
                 try writeWithPrepare(cli, inv, output_path, &doc);
+            } else {
+                try prepareInMemory(cli, inv, output_path, &doc);
+                try prepareInMemory(cli, inv, output_path, &doc_before);
+                preview = try changedSections(cli, &doc_before, &doc);
             }
         }
 
         var row: std.json.ObjectMap = .{};
         try row.put(cli.allocator, "path", .{ .string = input_path });
         try row.put(cli.allocator, "retargeted", .{ .integer = @intCast(count) });
+        if (preview) |sections| try row.put(cli.allocator, "preview_sections", .{ .array = sections });
         try file_results.append(.{ .object = row });
     }
 
@@ -1972,9 +2289,10 @@ fn retargetExtHandler(ctx: *anyopaque, inv: *const spec.Invocation, kind: []cons
     try data.put(cli.allocator, "files_changed", .{ .integer = @intCast(files_changed) });
     try data.put(cli.allocator, "retargeted_count", .{ .integer = @intCast(total_retargeted) });
 
+    try data.put(cli.allocator, "dry_run", .{ .bool = inv.flag("dry-run") });
     const summary = try cli.allocator.print(
-        "retargeted {d} ext_resource path(s) in {d} file(s)",
-        .{ total_retargeted, files_changed },
+        "{s} {d} ext_resource path(s) in {d} file(s)",
+        .{ if (inv.flag("dry-run")) "would retarget" else "retargeted", total_retargeted, files_changed },
     );
     try data.put(cli.allocator, "summary", .{ .string = summary });
 
@@ -2120,7 +2438,9 @@ fn sceneInstanceAddHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.R
 
     if (scene_uid_owned == null) {
         if (projectRootFrom(inv)) |project_root| {
-            scene_uid_owned = try scene_instance.readSceneUidFromResPath(cli.allocator, cli.io, project_root, scene_res_path);
+            // A `.tscn` has its uid in its header; a model has it in the
+            // `.import` file beside it once Godot has imported it.
+            scene_uid_owned = try resource_uid_lookup.resolveRecordedExtResourceUid(cli.allocator, cli.io, project_root, scene_res_path);
         }
     }
 
@@ -2129,9 +2449,10 @@ fn sceneInstanceAddHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.R
     const seed_path = try saveSeedPath(cli, inv, output_path);
     defer cli.allocator.free(seed_path);
 
-    var added = try scene_instance.addPackedSceneInstance(
+    var added = try scene_instance.addPackedSceneInstanceIn(
         cli.allocator,
         &doc,
+        .{ .project_root = projectRootFrom(inv), .io = cli.io },
         seed_path,
         parent_path,
         node_name,
@@ -2158,9 +2479,7 @@ fn sceneInstanceAddHandler(ctx: *anyopaque, inv: *const spec.Invocation) !spec.R
     } else {
         var prepare = try prepareSaveOptions(cli, inv, output_path);
         defer prepare.deinit(cli.allocator);
-        if (prepare.options) |options| {
-            try text_format.save_prepare.prepareDocument(cli.allocator, &doc, options);
-        }
+        try prepareAndFill(cli, inv, &doc, prepare.options);
     }
 
     var data: std.json.ObjectMap = .{};
@@ -2993,7 +3312,7 @@ pub fn sceneCommands() spec.CommandSpec {
         .{ .long = "resource-path", .kind = .string, .description = "Godot res:// path for ID seeding (overrides the project root)", .advanced = true },
         .{ .long = "no-prepare-save", .kind = .flag, .description = "Skip Godot save preparation (ID repair/sort)", .advanced = true },
         .{ .long = "output", .kind = .path, .description = "Output path (default: overwrite input)" },
-        .{ .long = "dry-run", .kind = .flag, .description = "Parse and validate edit without writing" },
+        .{ .long = "dry-run", .kind = .flag, .description = "Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes" },
         write_snapshot_opt,
     } ++ id_session_options;
     const set_property_options = [_]spec.OptionSpec{
@@ -3002,7 +3321,8 @@ pub fn sceneCommands() spec.CommandSpec {
         .{ .long = "properties", .kind = .string, .description = "JSON object of property name to value, instead of or as well as --property/--value; where both set one property, this object wins. Numbers and booleans are JSON; a string is Variant text and carries its own quotes (\"text\": \"\\\"Score\\\"\"), and a constructor is its text with no extra quotes (\"position\": \"Vector2(3, 0)\", \"mesh\": \"ExtResource(\\\"2_rock\\\")\")" },
         .{ .long = "remove", .kind = .string, .description = "Property name whose line to take out, which puts the property back at its default; repeat for several. A null in --properties does the same. Removing a line that is not there is not an error: the name comes back under not_present", .repeatable = true },
         .{ .long = "raw-value", .kind = .flag, .description = "Write value verbatim without Variant normalization" },
-        .{ .long = "node", .kind = .string, .description = "Target node by viewport path (e.g. /root/Main/Player). A path into an instance (/root/Main/HUD/Bar/Label, where HUD is an instance) writes an override of that node and marks the instance editable; with --project-root the instanced scene is read and a path it lacks is refused" },
+        .{ .long = "node", .kind = .string, .description = "Target node by viewport path (e.g. /root/Main/Player). A path into an instance (/root/Main/HUD/Bar/Label, where HUD is an instance) writes an override of that node and marks the instance editable (see --no-editable); with --project-root the instanced scene is read and a path it lacks is refused" },
+        .{ .long = "no-editable", .kind = .flag, .description = "With --node into an instance, write the override and leave the instance unmarked: no [editable path=...] is added. The game loads the override all the same. The editor shows a node inside an instance only when the instance is editable, and a save there drops an override of one that is not, so use this for a scene the editor will not save" },
         .{ .long = "node-name", .kind = .string, .description = "Target node section by name attribute" },
         .{ .long = "section-id", .kind = .string, .description = "Target an ext_resource or sub_resource by its id (e.g. CapsuleShape2D_abc12)" },
         .{ .long = "section-line", .kind = .integer, .description = "Target section by header line number" },
@@ -3193,14 +3513,14 @@ pub fn sceneCommands() spec.CommandSpec {
             .{
                 .name = "new",
                 .summary = "Create a new empty scene file",
-                .description = "Writes a minimal gd_scene with a single root node, and with --script a script attached to that root. Use scene node add to build the tree. Result data: path, uid, root_name, root_type, root_path, script and script_ext_id when a script was given, dry_run, summary.",
+                .description = "Writes a minimal gd_scene with a single root node, and with --script a script attached to that root. Folders in --output that do not exist yet are made. Use scene node add to build the tree. Result data: path, uid, root_name, root_type, root_path, script and script_ext_id when a script was given, dry_run, summary.",
                 .options = scene_new_options,
                 .handler = sceneNewHandler,
             },
             .{
                 .name = "describe",
                 .summary = "Everything about a scene in one call: nodes with properties, connections, references, scripts",
-                .description = "The tree with each node's properties, instanced nodes resolved to the class they really are (with --project-root), the [connection] sections, every external reference with whether it resolves, and the scripts attached to nodes. Replaces the node list, inspect, connection list, refs and node get calls a caller would otherwise make to learn one scene before changing it.",
+                .description = "The tree with each node's properties, instanced nodes resolved to the class they really are (with --project-root), a section that overrides a node inside an instance marked override with that node's class, a section that was meant to and is a second node instead marked redeclared (scene normalize repairs it), the [connection] sections, every external reference with whether it resolves, and the scripts attached to nodes. Replaces the node list, inspect, connection list, refs and node get calls a caller would otherwise make to learn one scene before changing it.",
                 .options = &node_list_options,
                 .positionals = &pos.scene_file,
                 .handler = sceneDescribeHandler,
@@ -3472,7 +3792,7 @@ pub fn sceneCommands() spec.CommandSpec {
             .{
                 .name = "set-property",
                 .summary = "Set a property on a node section and save the scene",
-                .description = "Target a node with --node (viewport path) or --node-name, or a section with --section-line. The value is Variant text, normalised the way the editor writes it unless --raw-value.",
+                .description = "Target a node with --node (viewport path) or --node-name, or a section with --section-line. The value is Variant text, normalised the way the editor writes it unless --raw-value. --property and --remove can be given in one call, which sets some lines and takes others out. On a 3D node, position, rotation, rotation_degrees and scale are not stored by Godot, so they are written as the one transform line the node stores, on top of the placement it already has (for a node inside an instance, the one the instanced scene gives it), so position alone keeps the node's rotation and scale, and scale alone keeps where it is; written_as in the result is that line, and --dry-run shows it first. property, value and written in the result are the first property's, and with several, properties lists each with its value and what was written; a placement folded into the transform line has stored_in: transform in place of written. unchanged names a placement that left the transform as it was, such as scale of 1 on an unscaled node. A dry run says would update and returns preview_sections, the exact text of each section the write changes.",
                 .options = &set_property_options,
                 .handler = sceneSetPropertyHandler,
                 .positionals = &pos.file,
@@ -3480,7 +3800,7 @@ pub fn sceneCommands() spec.CommandSpec {
             .{
                 .name = "normalize",
                 .summary = "Repair scene-local IDs and sort ext_resource sections for save",
-                .description = "Runs Godot-compatible save preparation without editing properties. With --project-root it also makes the two repairs every write makes, each reported in a message: a node reference missing from its node's node_paths is listed, and a section with a type that names a node an instanced scene already has is rewritten as the override of that node. changed says whether the save changes the file, so --dry-run answers \"is this file already written the way a save writes it?\"; a dry run also returns preview_sections, the exact text of each section a save would change or add.",
+                .description = "Writes the file the way a save in the editor would, changing no value: ids and order are prepared, and on a 3D node position, rotation, rotation_degrees and scale, which Godot never stores, become the one transform line that places the node the same (the fix for a property_not_stored warning; other writes fold only the nodes they place, this folds every one). With --project-root it also makes the two repairs every write makes, each reported in a message: a node reference missing from its node's node_paths is listed, and a section with a type that names a node an instanced scene already has is rewritten as the override of that node. changed says whether the save changes the file, so --dry-run answers \"is this file already written the way a save writes it?\"; a dry run also returns preview_sections, the exact text of each section a save would change or add.",
                 .options = &save_options,
                 .handler = sceneNormalizeHandler,
                 .positionals = &pos.file,
@@ -3488,6 +3808,7 @@ pub fn sceneCommands() spec.CommandSpec {
             .{
                 .name = "retarget-ext",
                 .summary = "Replace ext_resource paths across one or more files",
+                .description = "Rewrites the path of each ext_resource that names --from, in every file given, to --to. The line's uid is kept, so this is the fix for a stale_reference_path warning, where the uid still finds the file and only the path is old, and for a missing_file that project validate found elsewhere (found_at). Result data: kind, from, to, files (path and retargeted for each), files_changed, retargeted_count, dry_run, summary; with --dry-run nothing is written, the summary says would retarget and each file carries preview_sections, the exact text of the lines the write changes.",
                 .options = &retarget_options,
                 .handler = sceneRetargetExtHandler,
                 .positionals = &pos.files,
@@ -3528,7 +3849,7 @@ pub fn resourceCommands() spec.CommandSpec {
         .{ .long = "resource-path", .kind = .string, .description = "Godot res:// path for ID seeding (overrides the project root)", .advanced = true },
         .{ .long = "no-prepare-save", .kind = .flag, .description = "Skip Godot save preparation (ID repair/sort)", .advanced = true },
         .{ .long = "output", .kind = .path, .description = "Output path (default: overwrite input)" },
-        .{ .long = "dry-run", .kind = .flag, .description = "Parse and validate edit without writing" },
+        .{ .long = "dry-run", .kind = .flag, .description = "Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes" },
         write_snapshot_opt,
     } ++ id_session_options;
     const set_property_options = [_]spec.OptionSpec{

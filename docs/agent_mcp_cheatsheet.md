@@ -24,7 +24,7 @@ loads every schema up front.
 | `catalog_list` | — | What this project already has to reuse |
 | `catalog_add` | `file`, `id`, `summary` | Register a component so agents find it |
 | `scene_validate` | `file` | Ids, references, property types, signal names |
-| `project_run` | `frames`, `click`, `press`, `type` | Run it and look at the frame |
+| `project_run` | `frames`, `click`, `press`, `type`, `read`, `expect` | Run it, look at the frame, and assert a value |
 
 Everything else — renames, reparents, extracts, moves, diffs, export presets
 (`project_export_options`, `project_export_apply`, `project_export_build`), the
@@ -62,11 +62,16 @@ batch runner — is a tool too; `tools/list` has all one hundred.
 ```json
 {"name": "project_run", "arguments": {"frames": 40,
   "type": ["/root/Main/%Email@10=someone@example.com"],
-  "click": ["/root/Main/Box/Submit@20"]}}
+  "click": ["/root/Main/Box/Submit@20"],
+  "expect": ["/root/Main/Status:text@30=Signed in"]}}
 ```
 
-The run returns the last frame as an image alongside the log, so the loop ends
-by looking at what you built rather than by asserting it is done.
+The run returns the last frame as an image alongside the log, and one for each
+`frame-at` frame, so the loop ends by looking at what you built rather than by
+asserting it is done. `expect` fails the run when a node's property is not what
+you said at that frame, and `read` returns a value, or a node's class and
+children, with nothing to compare; both work headless. `name()` calls a
+method that takes no arguments, and `<node>=absent` asserts a node is gone.
 
 ## Reading a result
 

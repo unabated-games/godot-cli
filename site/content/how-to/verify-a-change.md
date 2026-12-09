@@ -18,7 +18,8 @@ That imports the project, runs the main scene for sixty frames while writing a
 movie, keeps the last frame, and reads the log back. It exits 1 when Godot did
 not exit cleanly or the log holds an `ERROR` or `SCRIPT ERROR` line, which is
 the signal that says the change is not finished. Over MCP the same thing is the
-`project_run` tool, and the frame comes back as an image the agent can look at.
+`project_run` tool, and the frame comes back as an image the agent can look at,
+with one for each `--frame-at` frame, named by its path, up to six.
 
 The result names what you need:
 
@@ -31,6 +32,9 @@ The result names what you need:
 | `frames_written`, `duration_ms` | What the run actually did |
 | `frames_per_second` | The project's physics tick rate, so how many frames make a second |
 | `stray_keys` | Keys that reached the game without the run sending them; present only when there were any |
+| `reads`, `expectations` | What `--read` and `--expect` found in the running tree; see below |
+| `warning_count`, `warnings` | The number of warnings in the log, 0 when there are none, and the lines when there are some. They do not fail the run |
+| `validate_errors`, `validate_kinds`, `validate_scenes` | Present when a scene the run loads fails `scene validate`; see below |
 
 ## The loop
 
@@ -96,6 +100,74 @@ it, so moving your mouse over the window cannot cancel a click.
 This works under `--headless` as well, which is what makes a button's wiring
 checkable in CI. The signal fires and the handler's `print` lands in the log;
 only the frame is missing.
+
+## Assert a value, so the run fails when it is wrong
+
+A picture shows that the score reads 1. It takes a person, or a model reading
+an image, to say so. `--expect` reads the value out of the running game and
+fails the run when it is not what you said:
+
+```bash
+godot-cli project run --project-root . --frames 40 \
+  --click /root/Main/HUD/PlayButton@20 \
+  --expect '/root/Main/HUD/Score:text@30=Score: 1' --json
+```
+
+The form is `<node>:<property>[@frame]<operator><value>`, with `=`, `!=`, `<`,
+`<=`, `>` or `>=`, and without a frame it reads at the end of the run. Numbers
+and vectors compare by value, so `=2` holds for `2.0`, and a property that
+holds a node compares by its name or path. When one fails, `ok` is false, the
+exit code is 1, and the result says what was there:
+
+```json
+{
+  "expectations": [
+    { "node": "/root/Main/HUD/Score", "property": "text", "frame": 30,
+      "status": "ok", "value": "Score: 0", "type": "String",
+      "op": "=", "expected": "Score: 1", "pass": false,
+      "reason": "/root/Main/HUD/Score:text is Score: 0 at frame 30, expected = Score: 1" }
+  ],
+  "expectations_failed": 1
+}
+```
+
+A method that takes no arguments is called by writing its brackets, and a
+node with no property can be said to be there or gone:
+
+```bash
+godot-cli project run --project-root . --frames 30 --headless \
+  --expect '/root/Main/Enemies:get_child_count()=2' \
+  --expect '/root/Main/Player:is_on_floor()=true' \
+  --expect /root/LegacyAudio=absent --json
+```
+
+The call is a real one, so a method that changes the game changes it. A call
+can sit anywhere in the path, so `:global_basis:get_scale():x` reads the x of
+the scale of a node's global basis. `=absent` is the only expectation a missing node
+passes; `=present` is its opposite. A method named without its brackets comes
+back as `is_method` and fails, since what Godot hands over for the bare name is
+the method itself, not its result.
+
+`--read` is the same read with nothing to compare, for when you want to know
+what is there before deciding what to expect:
+
+```bash
+godot-cli project run --project-root . --frames 30 \
+  --read /root/Main/HUD --read '/root/Main/Player:position@10' --json
+```
+
+A read of a node with no property gives its class, its script and its
+children, which is the quickest way to see what a scene really built once its
+instances are loaded. A read of a property gives the value as Godot writes it,
+with its type. A node or property that is not there comes back as `no_node` or
+`no_property` in `status`, not as an error, and an `--expect` on one fails.
+
+Both work under `--headless`, so they are what a headless check can say about
+state where a frame cannot be had. A read at frame n sees the tree after that
+frame's `_physics_process`, `_process` and deferred calls have run, which is
+the state the picture from `--frame-at n-1` shows, since pictures are numbered
+from 0. While the run lasts the tree has one extra node, `/root/GodotCliProbe`,
+which does the reading.
 
 ## Drive a form, so a sign-in is watched rather than reviewed
 
@@ -164,6 +236,15 @@ names it instead: `stray_keys` in the result, and a message with the key and
 the frame it arrived on. A run with a stray key proves less than it seems to;
 run it again without typing.
 
+**A clean run of a scene that fails `scene validate` says so.** Godot loads
+some scenes that are wrong without logging a word: a node reference that
+points at nothing is null, and a section that was meant to override a node
+adds a second one. So the run validates the scene it ran, the scenes that one
+instances and the scenes their scripts `preload`, and when that finds errors
+the result has `validate_errors`, `validate_kinds`, `validate_scenes` (each
+failing scene with its count) and a message.
+The run itself still passes or fails on what Godot did.
+
 **Autoloads are fine.** The run injects input through a generated script under
 the capture folder, and that script loads your scene after Godot has registered
 autoload singletons, so a scene whose script names `GameState` runs normally.
@@ -211,7 +292,15 @@ godot-cli project validate --project-root . --json
 
 It covers `project.godot`, every scene and resource, and every GDScript file. A missing `ext_resource`, `preload`, main scene or autoload is an error. A `load()` of a path that is not there is a warning, because it fails only when that line runs. `scene validate` reports the same `missing_file` error for the one scene it is given.
 
-Run it after files were moved, renamed or deleted by hand. `project move` does not need it, since it repoints every reference as it moves the file.
+It also runs `scene validate` on every scene, so it is the one check for the whole project. What it finds inside a scene, such as a node reference to a node that is not there, is in `scene_issues` with the file and line, and an error there fails the command as a missing file does. `--no-scenes` keeps to file references on a project large enough for that to matter.
+
+Run it after files were moved, renamed or deleted by hand. `project move` does not need it, since it repoints every reference as it moves the file, in scenes, resources and scripts.
+
+A reference whose path is gone but whose uid still finds the file is a warning, `stale_reference_path`, not a missing file: Godot loads by uid first, so the game runs. The issue gives the old path as `stale_path` and the file as `found_at`, and `scene retarget-ext --from <old> --to <new>` rewrites the line.
+
+When the project shows where a missing file went, the issue has `found_at` and `found_by`. A scene's reference carries the file's uid, and a file moved by hand keeps its uid, so that is the sure trace (`uid`). A script's `preload` carries none, so for one of those the uid the old path had is looked up in the project's uid cache, which keeps it until the next import (`cached_uid`), and in any scene that still names the old path (`scene_uid`). Failing all of those, the only file of the same name is offered (`name`), and after that git is asked: a rename it has committed or staged, or a file it does not track yet with the bytes of one it finds deleted (`git`).
+
+An asset moved by hand with its `.import` file beside it leaves one more trace: the `.import` file still names the old path as its source. That is a warning, `stale_import_source`. The game loads the asset either way, and the next import rewrites the line.
 
 ## Running it by hand
 

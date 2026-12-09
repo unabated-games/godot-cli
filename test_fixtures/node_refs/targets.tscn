@@ -1,0 +1,23 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://targets.gd" id="1_targets"]
+[ext_resource type="Script" path="res://hud.gd" id="2_hud"]
+
+[node name="Root" type="Node"]
+
+[node name="Score" type="Label" parent="."]
+
+[node name="Panel" type="Control" parent="."]
+script = ExtResource("2_hud")
+
+[node name="Holder" type="Node" parent="." node_paths=PackedStringArray("good", "gone", "wrong", "base_ok", "hud", "not_hud", "many", "above")]
+script = ExtResource("1_targets")
+good = NodePath("../Score")
+gone = NodePath("../Nope")
+wrong = NodePath("../Score")
+base_ok = NodePath("../Score")
+hud = NodePath("../Panel")
+not_hud = NodePath("../Score")
+many = [NodePath("../Score"), NodePath("../Missing"), NodePath("../Panel")]
+above = NodePath("../../Elsewhere")
+plain = NodePath("../Anything")

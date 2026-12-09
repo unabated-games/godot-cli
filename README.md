@@ -46,7 +46,9 @@ $ godot-cli project run --project-root . --frames 30 \
 ```
 
 The run returns the frame it drew and every error line from the log, so "done"
-means a screen someone looked at rather than a command that exited 0.
+means a screen someone looked at rather than a command that exited 0. Add
+`--expect '/root/Level/HUD/Score:text=Score: 1'` and the run fails unless the
+running game holds that value, which works without a display.
 
 ## Install
 
@@ -79,7 +81,7 @@ agent setup, and a first-scene walkthrough.
 |-------|----------|
 | **Godot ID primitives** | `uid encode`/`decode`, `uid create-for-path`, `uid read` (a file's recorded UID, binary resources included), scene-local ids, `.godot/uid_cache.bin` reads, id sessions |
 | **Read** | `scene inspect`, `resource inspect`, `scene node list`/`get`, parsed Variant values with types |
-| **Validate** | `scene validate`, `validate-batch`, `project validate` (every missing file in the project), `compare-godot`, `round-trip` |
+| **Validate** | `scene validate`, `validate-batch`, `project validate` (every missing file in the project, and `scene validate` on every scene), `compare-godot`, `round-trip` |
 | **Edit and author** | `scene new`, `node add`/`remove`/`rename`/`reparent`/`move`, `ext add`, `sub add`, `instance add`, `set-property`, `normalize`, `retarget-ext` |
 | **Declarative editing** | `scene plan`, `scene apply --intent`/`--patch`, `scene diff`, `scene restore`, `batch` |
 | **Project settings** | `project show`/`apply`, `input`, `settings`, `autoload`, `plugins`, `rendering`, `physics` |

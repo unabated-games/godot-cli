@@ -138,7 +138,102 @@ pub const Session = struct {
     pub fn defaultPath(allocator: std.mem.Allocator, project_root: []const u8) ![]const u8 {
         return std.fs.path.join(allocator, &.{ project_root, ".godot", "scene_id_cache.json" });
     }
+
+    /// Give `from`'s entries to `to`, as a scene and as a file scenes name,
+    /// so a moved file keeps the ids it had. Returns how many entries moved.
+    pub fn renamePath(self: *Session, allocator: std.mem.Allocator, from: []const u8, to: []const u8) !usize {
+        var moved: usize = 0;
+        if (self.referrers.fetchRemove(from)) |old| {
+            var map = old.value;
+            var it = map.iterator();
+            while (it.next()) |entry| {
+                try self.setExtId(allocator, to, entry.key_ptr.*, entry.value_ptr.*);
+                allocator.free(entry.key_ptr.*);
+                allocator.free(entry.value_ptr.*);
+                moved += 1;
+            }
+            map.deinit();
+            allocator.free(old.key);
+        }
+        var ref_it = self.referrers.iterator();
+        while (ref_it.next()) |referrer| {
+            const old = referrer.value_ptr.fetchRemove(from) orelse continue;
+            defer allocator.free(old.key);
+            defer allocator.free(old.value);
+            try self.setExtId(allocator, referrer.key_ptr.*, to, old.value);
+            moved += 1;
+        }
+        return moved;
+    }
+
+    /// Drop every entry that names a file no longer in the project: a scene
+    /// that is gone with all its ids, and a file a scene used to name. The
+    /// cache is godot-cli's own and nothing else cleans it, so a search for a
+    /// path long since moved kept finding it here. Returns how many went.
+    pub fn prune(self: *Session, allocator: std.mem.Allocator, io: std.Io, project_root: []const u8) !usize {
+        var dropped: usize = 0;
+        var dead_referrers: std.ArrayList([]const u8) = .empty;
+        defer dead_referrers.deinit(allocator);
+        var ref_it = self.referrers.iterator();
+        while (ref_it.next()) |referrer| {
+            if (!exists(allocator, io, project_root, referrer.key_ptr.*)) {
+                try dead_referrers.append(allocator, referrer.key_ptr.*);
+                continue;
+            }
+            var dead: std.ArrayList([]const u8) = .empty;
+            defer dead.deinit(allocator);
+            var ext_it = referrer.value_ptr.iterator();
+            while (ext_it.next()) |ext| {
+                if (!exists(allocator, io, project_root, ext.key_ptr.*)) try dead.append(allocator, ext.key_ptr.*);
+            }
+            for (dead.items) |key| {
+                const old = referrer.value_ptr.fetchRemove(key).?;
+                allocator.free(old.key);
+                allocator.free(old.value);
+                dropped += 1;
+            }
+        }
+        for (dead_referrers.items) |key| {
+            const old = self.referrers.fetchRemove(key).?;
+            var map = old.value;
+            var it = map.iterator();
+            while (it.next()) |entry| {
+                allocator.free(entry.key_ptr.*);
+                allocator.free(entry.value_ptr.*);
+                dropped += 1;
+            }
+            map.deinit();
+            allocator.free(old.key);
+        }
+        return dropped;
+    }
 };
+
+/// Anything but a `res://` path is kept: it names no file to look for.
+fn exists(allocator: std.mem.Allocator, io: std.Io, project_root: []const u8, res_path: []const u8) bool {
+    if (!std.mem.startsWith(u8, res_path, "res://")) return true;
+    const full = std.fs.path.join(allocator, &.{ project_root, res_path["res://".len..] }) catch return true;
+    defer allocator.free(full);
+    std.Io.Dir.cwd().access(io, full, .{}) catch return false;
+    return true;
+}
+
+pub const Moved = struct { from: []const u8, to: []const u8 };
+
+/// Bring the project's id cache in step with its files: move the entries of
+/// each renamed path, then drop those whose file is gone. Does nothing when
+/// the project has no cache. Returns how many entries were dropped.
+pub fn tidyProjectCache(allocator: std.mem.Allocator, io: std.Io, project_root: []const u8, moves: []const Moved) usize {
+    const path = Session.defaultPath(allocator, project_root) catch return 0;
+    defer allocator.free(path);
+    var session = Session.loadFromFile(allocator, path) catch return 0;
+    defer session.deinit(allocator);
+    var changed: usize = 0;
+    for (moves) |move| changed += session.renamePath(allocator, move.from, move.to) catch 0;
+    const dropped = session.prune(allocator, io, project_root) catch 0;
+    if (changed + dropped != 0) session.saveToFile(path) catch {};
+    return dropped;
+}
 
 fn appendJsonString(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
     try out.append(allocator, '"');
@@ -169,4 +264,30 @@ test "round trip session json" {
     defer loaded.deinit(allocator);
 
     try std.testing.expectEqualStrings("1_a7oy8", loaded.getExtId("res://sample.tscn", "res://id_reference.gd").?);
+}
+
+test "a moved file keeps its ids, and a file that is gone loses its entries" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "main.tscn", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "hero.gd", .data = "" });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPath(io, &path_buf)];
+
+    var session = Session.init(allocator);
+    defer session.deinit(allocator);
+    try session.setExtId(allocator, "res://main.tscn", "res://player.gd", "1_abc");
+    try session.setExtId(allocator, "res://main.tscn", "res://deleted.png", "2_def");
+    try session.setExtId(allocator, "res://old_level.tscn", "res://player.gd", "1_xyz");
+
+    try std.testing.expectEqual(@as(usize, 2), try session.renamePath(allocator, "res://player.gd", "res://hero.gd"));
+    try std.testing.expectEqualStrings("1_abc", session.getExtId("res://main.tscn", "res://hero.gd").?);
+    try std.testing.expect(session.getExtId("res://main.tscn", "res://player.gd") == null);
+
+    try std.testing.expectEqual(@as(usize, 2), try session.prune(allocator, io, root));
+    try std.testing.expect(session.getExtId("res://main.tscn", "res://deleted.png") == null);
+    try std.testing.expect(session.getExtId("res://old_level.tscn", "res://hero.gd") == null);
+    try std.testing.expectEqualStrings("1_abc", session.getExtId("res://main.tscn", "res://hero.gd").?);
 }

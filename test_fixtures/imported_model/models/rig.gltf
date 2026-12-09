@@ -1,0 +1,11 @@
+{
+  "asset": { "version": "2.0", "generator": "godot-cli test fixture" },
+  "scene": 0,
+  "scenes": [{ "name": "Rig", "nodes": [0, 3] }],
+  "nodes": [
+    { "name": "Body", "children": [1] },
+    { "name": "Arm", "children": [2], "translation": [0, 1, 0] },
+    { "name": "Hand" },
+    { "name": "Tail" }
+  ]
+}

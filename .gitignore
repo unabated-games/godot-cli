@@ -10,6 +10,13 @@ docgen_tmp/
 # Godot editor cache. Nothing here is committed: `zig build test-godot`
 # regenerates the uid and scene-id caches from the fixture project on every run.
 .godot/
+# One exception: the scenes Godot's import made from the model fixtures, which
+# is where an imported model's nodes are read from.
+!test_fixtures/imported_model/.godot/
+test_fixtures/imported_model/.godot/*
+!test_fixtures/imported_model/.godot/imported/
+test_fixtures/imported_model/.godot/imported/*
+!test_fixtures/imported_model/.godot/imported/*.scn
 
 ### os ###
 .DS_Store

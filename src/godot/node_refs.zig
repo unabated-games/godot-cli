@@ -30,6 +30,9 @@ pub const Unlisted = struct {
     /// The type the script gives the property, as written there.
     declared: []const u8,
     line: ?usize,
+    /// The value: `NodePath("../Button")`, or an array of them.
+    value: []const u8 = "",
+    listed: bool = false,
 };
 
 /// Every NodePath-valued property that its class or its script declares as a
@@ -37,6 +40,11 @@ pub const Unlisted = struct {
 /// scripts from the project; without a project root it finds nothing. Allocates without
 /// freeing: pass an arena.
 pub fn unlisted(arena: std.mem.Allocator, doc: *const document.Document, ctx: Context) ![]Unlisted {
+    return collect(arena, doc, ctx, false);
+}
+
+/// Every node reference in the scene, listed in its header or not.
+fn collect(arena: std.mem.Allocator, doc: *const document.Document, ctx: Context, with_listed: bool) ![]Unlisted {
     var found: std.ArrayList(Unlisted) = .empty;
     if (ctx.project_root == null or ctx.io == null) return found.items;
 
@@ -61,8 +69,10 @@ pub fn unlisted(arena: std.mem.Allocator, doc: *const document.Document, ctx: Co
         for (section.properties.items) |line| {
             const equals = std.mem.indexOf(u8, line.raw, " = ") orelse continue;
             const name = line.raw[0..equals];
-            const shape = valueShape(std.mem.trim(u8, line.raw[equals + 3 ..], " \t\r\n")) orelse continue;
-            if (isListed(section, name)) continue;
+            const value = std.mem.trim(u8, line.raw[equals + 3 ..], " \t\r\n");
+            const shape = valueShape(value) orelse continue;
+            const listed = isListed(section, name);
+            if (listed and !with_listed) continue;
             // The engine has a few of its own, such as Control's
             // shortcut_context; most of its paths are plain NodePaths.
             if (class_of) |class| {
@@ -73,6 +83,8 @@ pub fn unlisted(arena: std.mem.Allocator, doc: *const document.Document, ctx: Co
                         .property = name,
                         .declared = property.type_name,
                         .line = if (line.line == 0) null else line.line,
+                        .value = value,
+                        .listed = listed,
                     });
                     continue;
                 }
@@ -92,10 +104,283 @@ pub fn unlisted(arena: std.mem.Allocator, doc: *const document.Document, ctx: Co
                 .property = name,
                 .declared = declared,
                 .line = if (line.line == 0) null else line.line,
+                .value = value,
+                .listed = listed,
             });
         }
     }
     return found.items;
+}
+
+/// A node reference that will not be the node its script expects.
+pub const TargetIssue = struct {
+    kind: enum {
+        /// No node at the path: Godot sets the variable to null and logs nothing.
+        missing,
+        /// A node whose class is not the declared type, which a typed
+        /// variable refuses.
+        wrong_class,
+        /// A path from the root of the running tree, which cannot be
+        /// followed while the scene is still being built.
+        absolute,
+    },
+    section_index: usize,
+    node: []const u8,
+    property: []const u8,
+    declared: []const u8,
+    /// The path as written, relative to the node holding it.
+    path: []const u8,
+    /// The class of the node found, for `wrong_class`.
+    found_class: []const u8 = "",
+    /// The deepest node on the path that does exist, for `missing`, as a
+    /// path from the scene root (`.` for the root).
+    reached: []const u8 = "",
+    /// The names of the nodes under `reached`, where the path's next name
+    /// was looked for, twelve at most.
+    reached_children: []const []const u8 = &.{},
+    /// Whether the path's first name already found nothing, which is where
+    /// a path meant for a sibling stops.
+    stopped_at_holder: bool = false,
+    /// Those of `reached_children` whose class the declared type takes, when
+    /// the type is known and it narrows the list.
+    reached_fitting: []const []const u8 = &.{},
+    /// The path to write when exactly one node there fits and it lies
+    /// under the node holding the reference.
+    suggested_path: []const u8 = "",
+    line: ?usize,
+};
+
+/// Where each node reference in the scene points, checked against the tree
+/// the scene has once its instances are loaded. A path that leaves the scene
+/// (above its root) and one that runs into an instance whose scene was not
+/// read are not judged. A `%Name` is looked up as Godot does, and a path that
+/// starts with `/` is reported, since Godot cannot follow it at load.
+pub fn targetIssues(arena: std.mem.Allocator, doc: *const document.Document, ctx: Context) ![]TargetIssue {
+    var issues: std.ArrayList(TargetIssue) = .empty;
+    if (ctx.project_root == null or ctx.io == null) return issues.items;
+    const refs = try collect(arena, doc, ctx, true);
+    if (refs.len == 0) return issues.items;
+    const tree = try instance_tree.build(arena, doc, .{ .project_root = ctx.project_root, .io = ctx.io }) orelse return issues.items;
+
+    for (refs) |ref| {
+        const holder = try instance_tree.nodeOfSection(arena, &tree, ref.section_index) orelse continue;
+        const element = elementType(ref.declared);
+        var rest = ref.value;
+        while (std.mem.indexOf(u8, rest, "NodePath(\"")) |open| {
+            const after = rest[open + "NodePath(\"".len ..];
+            const close = std.mem.indexOfScalar(u8, after, '"') orelse break;
+            const path = after[0..close];
+            rest = after[close + 1 ..];
+            if (path.len == 0) continue;
+            switch (try resolve(arena, &tree, doc, holder, path)) {
+                .unjudged => {},
+                .absolute => try issues.append(arena, .{
+                    .kind = .absolute,
+                    .section_index = ref.section_index,
+                    .node = ref.node,
+                    .property = ref.property,
+                    .declared = ref.declared,
+                    .path = path,
+                    .line = ref.line,
+                }),
+                .missing => |reached| {
+                    try issues.append(arena, .{
+                        .kind = .missing,
+                        .section_index = ref.section_index,
+                        .node = ref.node,
+                        .property = ref.property,
+                        .declared = ref.declared,
+                        .path = path,
+                        .reached = try instance_tree.attrOf(arena, &tree, reached),
+                        .reached_children = blk: {
+                            var names: std.ArrayList([]const u8) = .empty;
+                            for (reached.children.items) |child| {
+                                if (names.items.len == 12) break;
+                                try names.append(arena, child.name);
+                            }
+                            break :blk names.items;
+                        },
+                        .stopped_at_holder = reached == holder,
+                        .reached_fitting = blk: {
+                            var names: std.ArrayList([]const u8) = .empty;
+                            if (element.len == 0) break :blk names.items;
+                            var seen: usize = 0;
+                            for (reached.children.items) |child| {
+                                if (seen == 12) break;
+                                seen += 1;
+                                if (child.class.len == 0 or class_info.findClass(child.class) == null) continue;
+                                if (fits(arena, ctx, doc, child, element)) try names.append(arena, child.name);
+                            }
+                            // All of them fitting says nothing about which was meant.
+                            if (names.items.len == seen) break :blk &.{};
+                            break :blk names.items;
+                        },
+                        .line = ref.line,
+                    });
+                    const added = &issues.items[issues.items.len - 1];
+                    if (added.reached_fitting.len != 1) continue;
+                    const holder_attr = try instance_tree.attrOf(arena, &tree, holder);
+                    const under = if (std.mem.eql(u8, added.reached, "."))
+                        ""
+                    else if (std.mem.eql(u8, holder_attr, "."))
+                        added.reached
+                    else if (std.mem.eql(u8, added.reached, holder_attr))
+                        ""
+                    else if (std.mem.startsWith(u8, added.reached, holder_attr) and added.reached.len > holder_attr.len and added.reached[holder_attr.len] == '/')
+                        added.reached[holder_attr.len + 1 ..]
+                    else
+                        continue;
+                    // The scene root reached from a node below it is "..", not "".
+                    if (std.mem.eql(u8, added.reached, ".") and !std.mem.eql(u8, holder_attr, ".")) continue;
+                    added.suggested_path = if (under.len == 0) added.reached_fitting[0] else try std.fmt.allocPrint(arena, "{s}/{s}", .{ under, added.reached_fitting[0] });
+                },
+                .found => |target| {
+                    if (target.class.len == 0 or element.len == 0) continue;
+                    if (fits(arena, ctx, doc, target, element)) continue;
+                    try issues.append(arena, .{
+                        .kind = .wrong_class,
+                        .section_index = ref.section_index,
+                        .node = ref.node,
+                        .property = ref.property,
+                        .declared = ref.declared,
+                        .path = path,
+                        .found_class = target.class,
+                        .line = ref.line,
+                    });
+                },
+            }
+        }
+    }
+    return issues.items;
+}
+
+const Resolved = union(enum) {
+    found: *instance_tree.Node,
+    missing: *instance_tree.Node,
+    absolute,
+    unjudged,
+};
+
+fn resolve(arena: std.mem.Allocator, tree: *const instance_tree.Tree, doc: *const document.Document, from: *instance_tree.Node, path_in: []const u8) !Resolved {
+    // `Button:text` names a property of the node; the node is what counts.
+    const path = path_in[0 .. std.mem.indexOfScalar(u8, path_in, ':') orelse path_in.len];
+    if (path.len == 0) return .unjudged;
+    // Godot follows a node reference while it builds the scene, before the
+    // scene is in the tree, and a path from the tree's root finds nothing there.
+    if (path[0] == '/') return .absolute;
+    var at = from;
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) {
+            if (at == tree.root) return .unjudged;
+            at = at.parent orelse return .unjudged;
+            continue;
+        }
+        if (part[0] == '%') {
+            // A unique name is looked for among the nodes `at` owns, then
+            // among those its owner owns (Node::get_node_or_null).
+            var unknown = false;
+            var found: ?*instance_tree.Node = null;
+            for ([_]?*instance_tree.Node{ at, at.owner }) |scope| {
+                const owner = scope orelse continue;
+                switch (try uniqueUnder(arena, tree, doc, owner, part[1..])) {
+                    .found => |node| {
+                        found = node;
+                        break;
+                    },
+                    .unknown => unknown = true,
+                    .none => {},
+                }
+            }
+            at = found orelse return if (unknown) .unjudged else .{ .missing = at };
+            continue;
+        }
+        if (at.child(part)) |next| {
+            at = next;
+        } else if (at.unread) {
+            return .unjudged;
+        } else {
+            return .{ .missing = at };
+        }
+    }
+    return .{ .found = at };
+}
+
+const Unique = union(enum) { found: *instance_tree.Node, none, unknown };
+
+/// The node `owner` owns that carries `name` as its unique name. `unknown`
+/// when some node it owns was read from a scene that does not say.
+fn uniqueUnder(arena: std.mem.Allocator, tree: *const instance_tree.Tree, doc: *const document.Document, owner: *instance_tree.Node, name: []const u8) !Unique {
+    var unknown = false;
+    for (try instance_tree.flatten(arena, tree)) |node| {
+        if (node.owner != owner) continue;
+        const own: ?*const document.Section = if (node.section_index) |index| &doc.sections.items[index] else null;
+        const made: ?*const document.Section = if (node.source_doc) |source| &source.sections.items[node.source_section] else null;
+        if (node.unread or (own == null and made == null)) unknown = true;
+        if (!std.mem.eql(u8, node.name, name)) continue;
+        for ([_]?*const document.Section{ own, made }) |section| {
+            const value = id_validate.propertyValueOf(section orelse continue, "unique_name_in_owner") orelse continue;
+            if (std.mem.eql(u8, value, "true")) return .{ .found = node };
+        }
+    }
+    return if (unknown) .unknown else .none;
+}
+
+/// The node type a declared type asks for: `Button` from `Button`,
+/// `Array[Button]`, `Button[]` or `Godot.Collections.Array<Button>`.
+fn elementType(declared_in: []const u8) []const u8 {
+    var declared = std.mem.trim(u8, declared_in, " \t");
+    if (std.mem.endsWith(u8, declared, "?")) declared = declared[0 .. declared.len - 1];
+    if (std.mem.endsWith(u8, declared, "[]")) {
+        declared = declared[0 .. declared.len - 2];
+    } else if (std.mem.indexOfAny(u8, declared, "[<")) |open| {
+        if (declared.len < open + 2) return "";
+        declared = declared[open + 1 .. declared.len - 1];
+    }
+    return lastSegment(std.mem.trim(u8, declared, " \t?"));
+}
+
+/// Whether `target` can be held by a variable typed `wanted`. An engine class
+/// is settled by the class table. A script's class is looked for by its
+/// `class_name` up the target's script chain; when that chain cannot be read
+/// to its end the answer is yes, since nothing shows otherwise.
+fn fits(arena: std.mem.Allocator, ctx: Context, doc: *const document.Document, target: *const instance_tree.Node, wanted: []const u8) bool {
+    if (class_info.findClass(wanted) != null) {
+        if (class_info.findClass(target.class) == null) return true;
+        return class_info.descendsFrom(target.class, wanted);
+    }
+    // A section of this scene may set the script on a node an instance made.
+    var script: ?Script = null;
+    if (target.section_index) |index| script = scriptOfSection(arena, doc, ctx, &doc.sections.items[index], 0);
+    if (script == null) if (target.source_doc) |source| {
+        script = scriptOfSection(arena, source, ctx, &source.sections.items[target.source_section], 0);
+    };
+    var next = script orelse return false;
+    const root = ctx.project_root.?;
+    const io = ctx.io.?;
+    var depth: usize = 0;
+    while (depth < 16) : (depth += 1) {
+        const source = switch (next) {
+            .source => |text| text,
+            .path => |res_path| blk: {
+                // C# names its classes by file and namespace; not read here.
+                if (!std.mem.startsWith(u8, res_path, "res://") or !std.mem.endsWith(u8, res_path, ".gd")) return true;
+                const full = std.fs.path.join(arena, &.{ root, res_path["res://".len..] }) catch return true;
+                break :blk std.Io.Dir.cwd().readFileAlloc(io, full, arena, .limited(4 * 1024 * 1024)) catch return true;
+            },
+        };
+        const interface = gdscript_scan.parseScript(arena, source) catch return true;
+        if (std.mem.eql(u8, interface.class_name, wanted)) return true;
+        if (interface.extends.len == 0) return false;
+        if (std.mem.startsWith(u8, interface.extends, "res://")) {
+            next = .{ .path = interface.extends };
+            continue;
+        }
+        if (class_info.findClass(interface.extends) != null) return false;
+        next = .{ .path = id_validate.findClassNameScript(arena, io, root, interface.extends) orelse return true };
+    }
+    return true;
 }
 
 /// List each property `unlisted` finds in its node's header, and drop names
@@ -372,4 +657,34 @@ test "node references are found and listed" {
     try std.testing.expectEqual(@as(usize, 0), (try unlisted(a, &listed, ctx)).len);
     // No project root, nothing read, nothing found.
     try std.testing.expectEqual(@as(usize, 0), (try unlisted(a, &doc, .{})).len);
+}
+
+test "a reference to no node, and to a node of the wrong class, are found" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const ctx: Context = .{ .project_root = "test_fixtures/node_refs", .io = std.testing.io };
+
+    const doc = try document.parseFile(a, std.testing.io, "test_fixtures/node_refs/targets.tscn");
+    const issues = try targetIssues(a, &doc, ctx);
+    try std.testing.expectEqual(@as(usize, 5), issues.len);
+    try std.testing.expectEqualStrings("gone", issues[0].property);
+    try std.testing.expect(issues[0].kind == .missing);
+    try std.testing.expectEqualStrings(".", issues[0].reached);
+    try std.testing.expectEqualStrings("wrong", issues[1].property);
+    try std.testing.expect(issues[1].kind == .wrong_class);
+    try std.testing.expectEqualStrings("Label", issues[1].found_class);
+    // A Label is not a RefHud; the Control with hud.gd on it is.
+    try std.testing.expectEqualStrings("not_hud", issues[2].property);
+    try std.testing.expect(issues[2].kind == .wrong_class);
+    // An array is checked entry by entry.
+    try std.testing.expectEqualStrings("../Missing", issues[3].path);
+    try std.testing.expect(issues[3].kind == .missing);
+    try std.testing.expectEqualStrings("../Panel", issues[4].path);
+    try std.testing.expect(issues[4].kind == .wrong_class);
+
+    // What Godot saved, and a scene read without its project, raise nothing.
+    const listed = try document.parseFile(a, std.testing.io, "test_fixtures/node_refs/listed.tscn");
+    try std.testing.expectEqual(@as(usize, 0), (try targetIssues(a, &listed, ctx)).len);
+    try std.testing.expectEqual(@as(usize, 0), (try targetIssues(a, &doc, .{})).len);
 }

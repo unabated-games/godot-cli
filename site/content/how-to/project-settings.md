@@ -138,6 +138,14 @@ GameState="*res://scripts/game_state.gd"
 
 The asterisk is how Godot marks a singleton. Autoloads merge by name; pass `replace_all` in the intent when the list should be exactly what you supplied.
 
+To take one out and leave the rest as they are:
+
+```bash
+godot-cli project autoload remove GameState --project-root . --json
+```
+
+It takes several names, reports any that were not autoloads under `not_present`, and exits 1 when none of them was. In an intent, a `remove` list does the same alongside `autoloads` or on its own: `{ "remove": ["GameState"] }`. A script that names a removed autoload no longer compiles, which `project run` shows.
+
 ## Editor plugins
 
 ```bash

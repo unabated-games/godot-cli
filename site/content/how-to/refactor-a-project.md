@@ -86,9 +86,19 @@ godot-cli project move --project-root . \
 ```
 
 It takes the `.uid` sidecar with the file and reports each scene it edited.
-Godot's UID cache still maps the old path afterwards, so validation reports
-`uid_path_mismatch` until an import refreshes it — `--import` does that as part
-of the move, which is what makes "validate after every edit" hold for this step:
+Scripts are repointed too: a `preload`, a `load` or any other string literal
+that is the moved file's path, in GDScript, C# and shaders, and a string
+property in a scene that holds it, such as an `@export_file`. The result
+counts them as `script_references_retargeted` and `path_strings_retargeted`.
+A path a script gives from its own folder, such as `preload("enemy.gd")`, is
+followed too: it becomes the file's new `res://` path, and when the script
+itself moves to another folder each such path in it is written out in full. A
+path built at run time is left for you.
+
+Godot's UID cache maps each uid to a path, and Godot follows the uid first. The
+move rewrites the entries of the files it moved (`uid_cache_updated`), so the
+project validates and runs straight after it. `--import` runs Godot's own
+import as part of the move, for when you want its scan as well:
 
 ```bash
 godot-cli project move --project-root . \
@@ -105,7 +115,8 @@ godot-cli project move --project-root . --from res://art --to res://assets/art -
 ```
 
 Every destination is checked before anything moves, so a clash leaves the
-project as it was.
+project as it was. `changed_files` names each edited file where it is after
+the move.
 
 `--rename-ids` re-seeds the `ext_resource` id from the new file name, so a
 `Script_player` id stops naming a file called `hero.gd`. Godot's own `1_ab12c`
@@ -150,7 +161,7 @@ godot-cli scene apply scenes/main.tscn --patch refactor.json --project-root . \
 
 `--write-undo-patch` gives you a patch that reverses the change, and
 `--auto-snapshot` copies the file before writing. If an op fails, nothing is
-written at all — the whole document is applied in one pass or not at all.
+written at all: the whole document is applied in one pass or not at all.
 
 ## Check the result
 

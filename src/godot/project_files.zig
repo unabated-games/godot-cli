@@ -19,7 +19,7 @@ pub const Severity = enum { err, warning };
 
 pub const Issue = struct {
     severity: Severity,
-    /// `missing_file` throughout; a field so the rows read like `scene validate`'s.
+    /// `missing_file` for nearly all; a field so the rows read like `scene validate`'s.
     kind: []const u8,
     /// The file holding the reference, relative to the project root.
     file: []const u8,
@@ -41,6 +41,8 @@ pub const Report = struct {
     references: usize = 0,
     /// Distinct paths looked up on disk.
     lookups: usize = 0,
+    /// Every `.tscn` found, relative to the project root, in the order walked.
+    scene_files: std.ArrayList([]const u8) = .empty,
 
     pub fn errorCount(self: *const Report) usize {
         var n: usize = 0;
@@ -109,6 +111,32 @@ const Checker = struct {
                 }
             }
         }
+        // A script names a path and no uid, so a renamed file leaves it
+        // nothing to follow. The project may still say which uid the old
+        // path had: its uid cache until the next import, and any scene that
+        // still names the old path beside the uid.
+        if (found_at == null and uid_text == null) {
+            if (self.cache) |cache| {
+                if (cache.idForPath(target)) |id| {
+                    const uid = try resource_uid.idToText(self.arena, id);
+                    if (index.by_uid.get(uid)) |path| {
+                        found_at = path;
+                        found_by = "cached_uid";
+                        message = try std.fmt.allocPrint(self.arena, "{s}; the project's uid cache gives that path the uid {s} now has", .{ message, path });
+                    }
+                }
+            }
+        }
+        if (found_at == null and uid_text == null) {
+            if (index.named == null) index.named = try Index.namedUids(self);
+            if (index.named.?.get(target)) |named| {
+                if (index.by_uid.get(named.uid)) |path| {
+                    found_at = path;
+                    found_by = "scene_uid";
+                    message = try std.fmt.allocPrint(self.arena, "{s}; {s} still names that path with the uid {s} now has", .{ message, named.file, path });
+                }
+            }
+        }
         try self.report.issues.append(self.arena, .{
             .severity = severity,
             .kind = "missing_file",
@@ -128,6 +156,58 @@ const Checker = struct {
 const Index = struct {
     by_uid: std.StringHashMap([]const u8),
     by_name: std.StringHashMap([]const u8),
+    /// The uid each scene or resource gives beside a path it names, by that
+    /// path. Read on the first missing file that has no uid of its own.
+    named: ?std.StringHashMap(Named) = null,
+
+    const Named = struct { uid: []const u8, file: []const u8 };
+
+    fn namedUids(checker: *Checker) !std.StringHashMap(Named) {
+        var map = std.StringHashMap(Named).init(checker.arena);
+        // Its own buffer: the caller may be reading a scene out of the
+        // checker's when it asks.
+        const buffer = try checker.arena.alloc(u8, head_len);
+        try namedWalk(checker, &map, buffer, "");
+        return map;
+    }
+
+    fn namedWalk(checker: *Checker, map: *std.StringHashMap(Named), buffer: []u8, rel_dir: []const u8) !void {
+        const arena = checker.arena;
+        const dir_path = if (rel_dir.len == 0) checker.root else try std.fs.path.join(arena, &.{ checker.root, rel_dir });
+        var dir = std.Io.Dir.cwd().openDir(checker.io, dir_path, .{ .iterate = true }) catch return;
+        defer dir.close(checker.io);
+        var dirs: std.ArrayList([]const u8) = .empty;
+        var it = dir.iterate();
+        while (true) {
+            const entry = (it.next(checker.io) catch return) orelse break;
+            if (std.mem.eql(u8, entry.name, ".gdignore")) return;
+            if (entry.name.len == 0 or entry.name[0] == '.') continue;
+            switch (entry.kind) {
+                .directory => try dirs.append(arena, try arena.dupe(u8, entry.name)),
+                .file => {
+                    if (!isSceneName(entry.name)) continue;
+                    // The entry's name is the iterator's, gone at the next one.
+                    const rel = try joinRel(arena, rel_dir, try arena.dupe(u8, entry.name));
+                    const file = dir.openFile(checker.io, entry.name, .{}) catch continue;
+                    defer file.close(checker.io);
+                    const got = file.readPositionalAll(checker.io, buffer, 0) catch continue;
+                    var lines = std.mem.splitScalar(u8, buffer[0..got], '\n');
+                    while (lines.next()) |line| {
+                        if (isLaterSection(line)) break;
+                        if (!std.mem.startsWith(u8, line, "[ext_resource")) continue;
+                        const path = attribute(line, "path") orelse continue;
+                        const uid = attribute(line, "uid") orelse continue;
+                        const gop = try map.getOrPut(path);
+                        if (gop.found_existing) continue;
+                        gop.key_ptr.* = try arena.dupe(u8, path);
+                        gop.value_ptr.* = .{ .uid = try arena.dupe(u8, uid), .file = rel };
+                    }
+                },
+                else => {},
+            }
+        }
+        for (dirs.items) |name| try namedWalk(checker, map, buffer, try joinRel(arena, rel_dir, name));
+    }
 
     fn build(checker: *Checker) !Index {
         var index: Index = .{
@@ -276,7 +356,7 @@ fn walk(checker: *Checker, rel_dir: []const u8) !void {
         switch (entry.kind) {
             .directory => try dirs.append(checker.arena, try checker.arena.dupe(u8, entry.name)),
             .file => {
-                if (isSceneName(entry.name) or std.mem.endsWith(u8, entry.name, ".gd")) {
+                if (isSceneName(entry.name) or std.mem.endsWith(u8, entry.name, ".gd") or std.mem.endsWith(u8, entry.name, ".import")) {
                     try files.append(checker.arena, try checker.arena.dupe(u8, entry.name));
                 }
             },
@@ -293,8 +373,11 @@ fn walk(checker: *Checker, rel_dir: []const u8) !void {
         // `rel` outlives the file only when an issue names it, and add() copies it then.
         const rel = try joinRel(scratch, rel_dir, name);
         const fs_path = try std.fs.path.join(scratch, &.{ checker.root, rel });
-        if (isSceneName(name)) {
+        if (std.mem.endsWith(u8, name, ".import")) {
+            try checkImportFile(checker, rel, fs_path);
+        } else if (isSceneName(name)) {
             checker.report.scenes += 1;
+            if (std.mem.endsWith(u8, name, ".tscn")) try checker.report.scene_files.append(checker.arena, try checker.arena.dupe(u8, rel));
             const head = readHead(checker, fs_path) orelse continue;
             try checkSceneText(checker, rel, head);
         } else {
@@ -304,6 +387,39 @@ fn walk(checker: *Checker, rel_dir: []const u8) !void {
         }
     }
     for (dirs.items) |name| try walk(checker, try joinRel(checker.arena, rel_dir, name));
+}
+
+/// An asset moved by hand with its `.import` file beside it still says in
+/// that file where it used to be. The game loads it all the same, by the
+/// imported copy the file names, and the next import rewrites the line; until
+/// then it is the one trace of the old path left in the project's own files.
+fn checkImportFile(checker: *Checker, rel: []const u8, fs_path: []const u8) !void {
+    const file = std.Io.Dir.cwd().openFile(checker.io, fs_path, .{}) catch return;
+    defer file.close(checker.io);
+    var buffer: [8 * 1024]u8 = undefined;
+    const got = file.readPositionalAll(checker.io, &buffer, 0) catch return;
+    var line_no: usize = 0;
+    var lines = std.mem.splitScalar(u8, buffer[0..got], '\n');
+    while (lines.next()) |line| {
+        line_no += 1;
+        const key = "source_file=\"";
+        if (!std.mem.startsWith(u8, line, key)) continue;
+        const end = std.mem.indexOfScalarPos(u8, line, key.len, '"') orelse return;
+        const source = line[key.len..end];
+        const asset = rel[0 .. rel.len - ".import".len];
+        if (!std.mem.startsWith(u8, source, "res://") or std.mem.eql(u8, source["res://".len..], asset)) return;
+        // Beside an asset that is itself gone the file is only a leftover.
+        if (!try checker.exists(try std.mem.concat(checker.scratch.allocator(), u8, &.{ "res://", asset }))) return;
+        try checker.report.issues.append(checker.arena, .{
+            .severity = .warning,
+            .kind = "stale_import_source",
+            .file = try checker.arena.dupe(u8, rel),
+            .line = line_no,
+            .target = try checker.arena.dupe(u8, source),
+            .message = try std.fmt.allocPrint(checker.arena, "{s} says its source is {s}, where the asset was before it moved; project import rewrites the line (project run imports before it runs), and the game loads the asset either way", .{ rel, source }),
+        });
+        return;
+    }
 }
 
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {
@@ -385,17 +501,33 @@ fn checkSceneText(checker: *Checker, rel: []const u8, text: []const u8) !void {
         }
         // Godot loads by uid first and only falls back to the path, so a
         // reference whose uid still finds a file loads, stale path and all.
-        if (try resolvesByUid(checker, uid, path)) continue;
+        // The path written is still wrong, though, and says so as a warning.
+        if (try resolvesByUid(checker, uid, path)) |elsewhere| {
+            try checker.report.issues.append(checker.arena, .{
+                .severity = .warning,
+                .kind = "stale_reference_path",
+                .file = try checker.arena.dupe(u8, rel),
+                .line = line_no,
+                .target = try checker.arena.dupe(u8, path),
+                .found_at = elsewhere,
+                .found_by = "uid",
+                .message = try std.fmt.allocPrint(checker.arena, "{s} is gone, but this reference's uid finds the file at {s}, so Godot loads it and only the path written in {s} is stale. scene retarget-ext {s} --from {s} --to {s} rewrites it, as a save in the editor does", .{ path, elsewhere, rel, rel, path, elsewhere }),
+            });
+            continue;
+        }
         try checker.addFound(.err, rel, line_no, path, uid, "{s} does not exist, so Godot fails to load {s}", .{ path, rel });
     }
 }
 
-fn resolvesByUid(checker: *Checker, uid_text: ?[]const u8, path: []const u8) !bool {
-    const cache = checker.cache orelse return false;
-    const text = uid_text orelse return false;
-    const elsewhere = cache.pathForId(resource_uid.textToId(text)) orelse return false;
-    if (std.mem.eql(u8, elsewhere, path)) return false;
-    return checker.exists(elsewhere);
+/// Where the uid cache sends `uid_text` when that is a file on disk other
+/// than `path`.
+fn resolvesByUid(checker: *Checker, uid_text: ?[]const u8, path: []const u8) !?[]const u8 {
+    const cache = checker.cache orelse return null;
+    const text = uid_text orelse return null;
+    const elsewhere = cache.pathForId(resource_uid.textToId(text)) orelse return null;
+    if (std.mem.eql(u8, elsewhere, path)) return null;
+    if (!try checker.exists(elsewhere)) return null;
+    return try checker.arena.dupe(u8, elsewhere);
 }
 
 /// The path the uid cache gives for `uid_text` when it is not `path` and is
@@ -617,6 +749,37 @@ test "a missing file is traced to where it went, by uid and then by name" {
     try std.testing.expectEqualStrings("res://scripts/here.gd", issues[1].found_at.?);
     try std.testing.expectEqualStrings("name", issues[1].found_by.?);
     try std.testing.expect(issues[2].found_at == null);
+}
+
+test "a preload of a renamed scene is traced through a scene that still names the old path" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var checker = testChecker(arena_state.allocator(), "test_fixtures/renamed_scene");
+    try checkScriptText(&checker, "scripts/here.gd",
+        \\extends Node
+        \\const Level = preload("res://levels/first.tscn")
+        \\const Other = preload("res://levels/unknown.tscn")
+        \\
+    );
+    const issues = checker.report.issues.items;
+    try std.testing.expectEqual(@as(usize, 2), issues.len);
+    try std.testing.expectEqualStrings("res://stages/opening.tscn", issues[0].found_at.?);
+    try std.testing.expectEqualStrings("scene_uid", issues[0].found_by.?);
+    try std.testing.expect(std.mem.indexOf(u8, issues[0].message, "; menu.tscn still names that path") != null);
+    try std.testing.expect(issues[1].found_at == null);
+}
+
+test "an import file that names where its asset used to be is a warning" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var checker = testChecker(arena_state.allocator(), "test_fixtures/renamed_scene");
+    try checkImportFile(&checker, "art/moved.png.import", "test_fixtures/renamed_scene/art/moved.png.import");
+    try checkImportFile(&checker, "art/still.png.import", "test_fixtures/renamed_scene/art/still.png.import");
+    const issues = checker.report.issues.items;
+    try std.testing.expectEqual(@as(usize, 1), issues.len);
+    try std.testing.expectEqualStrings("stale_import_source", issues[0].kind);
+    try std.testing.expectEqualStrings("res://sprites/moved.png", issues[0].target);
+    try std.testing.expectEqual(@as(usize, 10), issues[0].line);
 }
 
 test "a translation Godot makes from a CSV is not missing while the CSV is there" {

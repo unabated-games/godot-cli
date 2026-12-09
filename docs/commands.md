@@ -117,7 +117,7 @@ godot-cli [global options] <command> [command options] [args...]
 | [`godot-cli project resave`](#godot-cli-project-resave) | Have Godot save a copy of a scene the way the editor would, the reference for compare-godot |
 | [`godot-cli project run`](#godot-cli-project-run) | Run the game for a few frames and capture the last frame and the log |
 | [`godot-cli project show`](#godot-cli-project-show) | Summarize key project.godot configuration |
-| [`godot-cli project validate`](#godot-cli-project-validate) | Find every reference to a file that is not in the project, without starting Godot |
+| [`godot-cli project validate`](#godot-cli-project-validate) | Find every reference to a file that is not in the project, and what scene validate finds in every scene, without starting Godot |
 | [`godot-cli project move`](#godot-cli-project-move) | Move or rename a file and repoint every reference to it |
 | [`godot-cli project apply`](#godot-cli-project-apply) | Apply unified project intent JSON (input, settings, autoload, plugins, rendering, physics) |
 | [`godot-cli project input`](#godot-cli-project-input) | Input Map actions in project.godot |
@@ -132,7 +132,8 @@ godot-cli [global options] <command> [command options] [args...]
 | [`godot-cli project settings validate`](#godot-cli-project-settings-validate) | Validate res:// paths in settings |
 | [`godot-cli project autoload`](#godot-cli-project-autoload) | Autoload singletons in project.godot |
 | [`godot-cli project autoload list`](#godot-cli-project-autoload-list) | List autoload entries |
-| [`godot-cli project autoload apply`](#godot-cli-project-autoload-apply) | Apply autoload intent JSON (merge by name; optional replace_all) |
+| [`godot-cli project autoload apply`](#godot-cli-project-autoload-apply) | Apply autoload intent JSON (merge by name; optional remove list and replace_all) |
+| [`godot-cli project autoload remove`](#godot-cli-project-autoload-remove) | Remove autoloads by name, leaving the others as they are |
 | [`godot-cli project autoload validate`](#godot-cli-project-autoload-validate) | Validate autoload paths and names |
 | [`godot-cli project plugins`](#godot-cli-project-plugins) | Editor plugins enable/disable in project.godot |
 | [`godot-cli project plugins list`](#godot-cli-project-plugins-list) | List addons and enabled state |
@@ -428,7 +429,7 @@ godot-cli scene [options]
 
 Create a new empty scene file
 
-Writes a minimal gd_scene with a single root node, and with --script a script attached to that root. Use scene node add to build the tree. Result data: path, uid, root_name, root_type, root_path, script and script_ext_id when a script was given, dry_run, summary.
+Writes a minimal gd_scene with a single root node, and with --script a script attached to that root. Folders in --output that do not exist yet are made. Use scene node add to build the tree. Result data: path, uid, root_name, root_type, root_path, script and script_ext_id when a script was given, dry_run, summary.
 
 ```
 godot-cli scene new [options]
@@ -446,7 +447,7 @@ godot-cli scene new [options]
 | `--project-root` | `<path>` | Godot project root for res:// seed path and id session cache | — |
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -457,7 +458,7 @@ godot-cli scene new [options]
 
 Everything about a scene in one call: nodes with properties, connections, references, scripts
 
-The tree with each node's properties, instanced nodes resolved to the class they really are (with --project-root), the [connection] sections, every external reference with whether it resolves, and the scripts attached to nodes. Replaces the node list, inspect, connection list, refs and node get calls a caller would otherwise make to learn one scene before changing it.
+The tree with each node's properties, instanced nodes resolved to the class they really are (with --project-root), a section that overrides a node inside an instance marked override with that node's class, a section that was meant to and is a second node instead marked redeclared (scene normalize repairs it), the [connection] sections, every external reference with whether it resolves, and the scripts attached to nodes. Replaces the node list, inspect, connection list, refs and node get calls a caller would otherwise make to learn one scene before changing it.
 
 ```
 godot-cli scene describe [options] <file>
@@ -538,7 +539,7 @@ godot-cli scene ext add [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -570,7 +571,7 @@ godot-cli scene ext remove [options] <file> <id>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -621,7 +622,7 @@ godot-cli scene sub add [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -653,7 +654,7 @@ godot-cli scene sub remove [options] <file> <id>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -783,7 +784,7 @@ godot-cli scene node add [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -816,7 +817,7 @@ godot-cli scene node remove [options] <file> <node>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -849,7 +850,7 @@ godot-cli scene node rename [options] <file> <node>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -883,7 +884,7 @@ godot-cli scene node reparent [options] <file> <node>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -916,7 +917,7 @@ godot-cli scene node move [options] <file> <node>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -993,7 +994,7 @@ godot-cli scene connection add [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1026,7 +1027,7 @@ godot-cli scene connection remove [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1066,7 +1067,7 @@ godot-cli scene extract [options] <file> <node>
 | `--project-root` | `<path>` | Godot project root for res:// seed path and id session cache | — |
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1118,7 +1119,7 @@ godot-cli scene instance add [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1290,7 +1291,7 @@ godot-cli scene apply [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1389,7 +1390,7 @@ godot-cli scene validate-batch [options] <files>...
 
 Set a property on a node section and save the scene
 
-Target a node with --node (viewport path) or --node-name, or a section with --section-line. The value is Variant text, normalised the way the editor writes it unless --raw-value.
+Target a node with --node (viewport path) or --node-name, or a section with --section-line. The value is Variant text, normalised the way the editor writes it unless --raw-value. --property and --remove can be given in one call, which sets some lines and takes others out. On a 3D node, position, rotation, rotation_degrees and scale are not stored by Godot, so they are written as the one transform line the node stores, on top of the placement it already has (for a node inside an instance, the one the instanced scene gives it), so position alone keeps the node's rotation and scale, and scale alone keeps where it is; written_as in the result is that line, and --dry-run shows it first. property, value and written in the result are the first property's, and with several, properties lists each with its value and what was written; a placement folded into the transform line has stored_in: transform in place of written. unchanged names a placement that left the transform as it was, such as scale of 1 on an unscaled node. A dry run says would update and returns preview_sections, the exact text of each section the write changes.
 
 ```
 godot-cli scene set-property [options] <file>
@@ -1410,7 +1411,8 @@ godot-cli scene set-property [options] <file>
 | `--properties` | `<value>` | JSON object of property name to value, instead of or as well as --property/--value; where both set one property, this object wins. Numbers and booleans are JSON; a string is Variant text and carries its own quotes ("text": "\"Score\""), and a constructor is its text with no extra quotes ("position": "Vector2(3, 0)", "mesh": "ExtResource(\"2_rock\")") | — |
 | `--remove` | `<value>` | Property name whose line to take out, which puts the property back at its default; repeat for several. A null in --properties does the same. Removing a line that is not there is not an error: the name comes back under not_present | — |
 | `--raw-value` | — | Write value verbatim without Variant normalization | — |
-| `--node` | `<value>` | Target node by viewport path (e.g. /root/Main/Player). A path into an instance (/root/Main/HUD/Bar/Label, where HUD is an instance) writes an override of that node and marks the instance editable; with --project-root the instanced scene is read and a path it lacks is refused | — |
+| `--node` | `<value>` | Target node by viewport path (e.g. /root/Main/Player). A path into an instance (/root/Main/HUD/Bar/Label, where HUD is an instance) writes an override of that node and marks the instance editable (see --no-editable); with --project-root the instanced scene is read and a path it lacks is refused | — |
+| `--no-editable` | — | With --node into an instance, write the override and leave the instance unmarked: no [editable path=...] is added. The game loads the override all the same. The editor shows a node inside an instance only when the instance is editable, and a save there drops an override of one that is not, so use this for a scene the editor will not save | — |
 | `--node-name` | `<value>` | Target node section by name attribute | — |
 | `--section-id` | `<value>` | Target an ext_resource or sub_resource by its id (e.g. CapsuleShape2D_abc12) | — |
 | `--section-line` | `<n>` | Target section by header line number | — |
@@ -1419,7 +1421,7 @@ godot-cli scene set-property [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1430,7 +1432,7 @@ godot-cli scene set-property [options] <file>
 
 Repair scene-local IDs and sort ext_resource sections for save
 
-Runs Godot-compatible save preparation without editing properties. With --project-root it also makes the two repairs every write makes, each reported in a message: a node reference missing from its node's node_paths is listed, and a section with a type that names a node an instanced scene already has is rewritten as the override of that node. changed says whether the save changes the file, so --dry-run answers "is this file already written the way a save writes it?"; a dry run also returns preview_sections, the exact text of each section a save would change or add.
+Writes the file the way a save in the editor would, changing no value: ids and order are prepared, and on a 3D node position, rotation, rotation_degrees and scale, which Godot never stores, become the one transform line that places the node the same (the fix for a property_not_stored warning; other writes fold only the nodes they place, this folds every one). With --project-root it also makes the two repairs every write makes, each reported in a message: a node reference missing from its node's node_paths is listed, and a section with a type that names a node an instanced scene already has is rewritten as the override of that node. changed says whether the save changes the file, so --dry-run answers "is this file already written the way a save writes it?"; a dry run also returns preview_sections, the exact text of each section a save would change or add.
 
 ```
 godot-cli scene normalize [options] <file>
@@ -1450,7 +1452,7 @@ godot-cli scene normalize [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1460,6 +1462,8 @@ godot-cli scene normalize [options] <file>
 ### `godot-cli scene retarget-ext`
 
 Replace ext_resource paths across one or more files
+
+Rewrites the path of each ext_resource that names --from, in every file given, to --to. The line's uid is kept, so this is the fix for a stale_reference_path warning, where the uid still finds the file and only the path is old, and for a missing_file that project validate found elsewhere (found_at). Result data: kind, from, to, files (path and retargeted for each), files_changed, retargeted_count, dry_run, summary; with --dry-run nothing is written, the summary says would retarget and each file carries preview_sections, the exact text of the lines the write changes.
 
 ```
 godot-cli scene retarget-ext [options] <files>...
@@ -1579,7 +1583,7 @@ godot-cli resource new [options]
 | `--project-root` | `<path>` | Godot project root for res:// seed path and id session cache | — |
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1628,7 +1632,7 @@ godot-cli resource sub add [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1660,7 +1664,7 @@ godot-cli resource sub remove [options] <file> <id>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1706,7 +1710,7 @@ godot-cli resource ext add [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1738,7 +1742,7 @@ godot-cli resource ext remove [options] <file> <id>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1838,7 +1842,7 @@ godot-cli resource set-property [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -1869,7 +1873,7 @@ godot-cli resource normalize [options] <file>
 | `--resource-path` | `<value>` | Godot res:// path for ID seeding (overrides the project root) | — |
 | `--no-prepare-save` | — | Skip Godot save preparation (ID repair/sort) | — |
 | `--output` | `<path>` | Output path (default: overwrite input) | — |
-| `--dry-run` | — | Parse and validate edit without writing | — |
+| `--dry-run` | — | Do everything short of writing the file and report what the write would do: the summary says would, dry_run is true, and commands that show text return preview_sections, the sections the write changes | — |
 | `--snapshot` | `<path>` | Before writing, copy the file as it is now to this path, for scene diff or scene restore later. Put it under .godot/: a copy Godot can see carries the scene's uid, and Godot then reports a duplicate and may point uid:// references at the copy. Nothing under .godot/ is imported, and it is normally gitignored. Without it, a session still keeps one: the MCP server, or a shell with GODOT_CLI_SESSION set, copies each scene to .godot/godot-cli/session/&lt;its path&gt; before the session's first write to it, and says so. A scene the session created is kept as scene new wrote it | — |
 | `--id-session` | `<path>` | Path to ext_resource id session cache JSON | — |
 | `--no-id-session` | — | Do not load or update ext_resource id session cache | — |
@@ -2169,7 +2173,7 @@ godot-cli project [options]
 | [`resave`](#godot-cli-project-resave) | Have Godot save a copy of a scene the way the editor would, the reference for compare-godot |
 | [`run`](#godot-cli-project-run) | Run the game for a few frames and capture the last frame and the log |
 | [`show`](#godot-cli-project-show) | Summarize key project.godot configuration |
-| [`validate`](#godot-cli-project-validate) | Find every reference to a file that is not in the project, without starting Godot |
+| [`validate`](#godot-cli-project-validate) | Find every reference to a file that is not in the project, and what scene validate finds in every scene, without starting Godot |
 | [`move`](#godot-cli-project-move) | Move or rename a file and repoint every reference to it |
 | [`apply`](#godot-cli-project-apply) | Apply unified project intent JSON (input, settings, autoload, plugins, rendering, physics) |
 | [`input`](#godot-cli-project-input) | Input Map actions in project.godot |
@@ -2216,7 +2220,7 @@ godot-cli project new [options]
 
 Run Godot's headless import so new files get UIDs and .import data
 
-godot --headless --path . --import --quit, from the project root. Run it once after adding scenes, scripts, or textures, before running the game or filling catalog scene_uid fields. Godot writes into the project as it imports: a .import file beside each asset, a .uid file beside each script, and the .godot/ folder, which holds the uid cache. Commit the .import and .uid files: a UID is assigned once and kept there, and if the file changes later, a checkout without them would be assigned a different one.
+godot --headless --path . --import --quit, from the project root. It also drops from godot-cli's own id cache (.godot/scene_id_cache.json) the entries of files that are no longer in the project, as project run and project move do; id_cache_pruned says how many when there were any. Run it once after adding scenes, scripts, or textures, before running the game or filling catalog scene_uid fields. Godot writes into the project as it imports: a .import file beside each asset, a .uid file beside each script, and the .godot/ folder, which holds the uid cache. Commit the .import and .uid files: a UID is assigned once and kept there, and if the file changes later, a checkout without them would be assigned a different one.
 
 ```
 godot-cli project import [options]
@@ -2259,7 +2263,7 @@ godot-cli project resave [options] <file>
 
 Run the game for a few frames and capture the last frame and the log
 
-Imports (unless --no-import; the import writes .import and .uid files into the project, as project import says), then runs the main scene or --scene with --write-movie into the capture folder (--capture-dir, under .godot/ by default, which Godot never imports), quits after --frames, and reads the log. The result names the last frame, the log and its last 40 lines, and every ERROR or SCRIPT ERROR line with its backtrace; it fails (exit 1) when Godot did not exit cleanly or the log holds an error, so the change is not done until this passes. A run can pass with a wrong layout, so read the frame as well as the log. --press move_right@10..40 holds an input action over a frame range and --click /root/Main/HUD/PauseButton@20 clicks a node, so movement and buttons can be exercised; the frame then shows the result. The cursor moves off the node after a click, so the last frame shows its normal style; --keep-cursor leaves it there for the hover style, and --hover &lt;node&gt;@&lt;frame&gt; shows it with no click at all. --key enter@20 presses a real key, which a Button's shortcut sees and an action from --press does not. Only the game's own cursor moves: the desktop pointer is never moved, and the run's window ignores it. Result data: frame (path of the last PNG), log, log_tail (last 40 lines), errors and error_count, exit and import_exit, stderr_tail, frames_written, frames_per_second (the project's physics tick rate), presses, clicks, keys, hovers, stray_keys (keys that reached the game without the run sending them, such as typing into another app while the run's window has focus), duration_ms, summary. Frames other than the last, and the .wav Godot writes, are deleted unless --keep-frames. Over MCP the frame is also returned as an image.
+Imports (unless --no-import; the import writes .import and .uid files into the project, as project import says), then runs the main scene or --scene with --write-movie into the capture folder (--capture-dir, under .godot/ by default, which Godot never imports), quits after --frames, and reads the log. The result names the last frame, the log and its last 40 lines (log_tail, left out when the game logged nothing), and every ERROR or SCRIPT ERROR line with its backtrace; it fails (exit 1) when Godot did not exit cleanly, the log holds an error or an --expect did not hold, so the change is not done until this passes. A run can pass with a wrong layout, so read the frame as well as the log. --press move_right@10..40 holds an input action over a frame range and --click /root/Main/HUD/PauseButton@20 clicks a node, so movement and buttons can be exercised; the frame then shows the result. The cursor moves off the node after a click, so the last frame shows its normal style; --keep-cursor leaves it there for the hover style, and --hover &lt;node&gt;@&lt;frame&gt; shows it with no click at all. --key enter@20 presses a real key, which a Button's shortcut sees and an action from --press does not. Only the game's own cursor moves: the desktop pointer is never moved, and the run's window ignores it. --read /root/Main/Score:text returns a value from the running tree, and --expect "/root/Main/Score:text=Score: 1" fails the run unless it holds, so a change can be checked by what the game holds as well as by what a frame shows: a node reference that came out null, a counter that did not move, a node that is not there. Both take @&lt;frame&gt; (counted from 1, as --click does) and read at the end of that frame, which is the moment the picture --frame-at &lt;frame minus 1&gt; shows; without it they read at the end of the run. The run adds a node named GodotCliProbe to the root while it reads. Result data. Always sent: godot, log, exit (or signal, when Godot was killed), errors (an empty list when there are none) and error_count, frames_requested, frames_written, frames_per_second, presses, clicks, keys and hovers (counts, 0 when none), warning_count (of the game run's log, not the import's; 0 when it has no warnings), duration_ms, summary. Sent only when they have something to say: frame (no picture is written under --headless), log_tail (the run's own read lines are not counted, so a game that printed nothing has none), reads, expectations and expectations_failed (when asked for), import_exit (not under --no-import), stderr_tail, stray_keys, driver_script (the script that sent input or read values, when the run had any), frame_at and frames_at, warnings, and the validate fields. In full: frame (path of the last PNG), log, log_tail (last 40 lines), errors and error_count, reads (node, property, frame, status, value, type, or class, script and children for a node alone), expectations (the same with op, expected, pass and, when it failed, reason; value is what the game held) and expectations_failed, warning_count, and warnings (the lines) when the log has any (they do not fail the run), validate_errors, validate_kinds and validate_scenes when the scene that ran, a scene it instances or one a script of theirs names whole in a string fails scene validate (Godot loads some such scenes and logs nothing, so the run says so in a message and passes or fails on what Godot did), exit and import_exit, stderr_tail, frames_written, frames_per_second (the project's physics tick rate), presses, clicks, keys, hovers, stray_keys (keys that reached the game without the run sending them, such as typing into another app while the run's window has focus), duration_ms, summary. Frames other than the last, and the .wav Godot writes, are deleted unless --keep-frames. Over MCP the last frame is also returned as an image, and so is each --frame-at frame, named by its path and in the order asked for (six pictures at most; any others stay as paths in frames_at).
 
 ```
 godot-cli project run [options]
@@ -2288,6 +2292,8 @@ godot-cli project run [options]
 | `--no-auto-camera` | — | For a 3D scene with no Camera3D, capture what the game would show (the clear colour) instead of adding a temporary camera that frames the scene | — |
 | `--keep-cursor` | — | Leave the synthetic cursor on the last clicked node instead of moving it off, so the frame shows that node's hover style; only the in-game cursor moves either way, never the desktop pointer | — |
 | `--frame-at` | `<n>` | Also keep this frame (numbered from 0) and return it as frame_at; repeatable, so --frame-at 0 --frame-at 30 keeps a before-and-after pair as well as the last frame | — |
+| `--read` | `<value>` | Read a value from the running tree: &lt;node path&gt;:&lt;property&gt;, with @&lt;frame&gt; to read on a frame other than the last, e.g. /root/Main/Score:text, /root/Main/Player:position:x@30; repeatable. Returned in reads as the value in Godot's own text ("Score: 1", Vector2(3, 4), a node's path for a node reference, null) with its type. A node path alone, /root/Main/HUD, returns its class, script and children's names. A method that takes no arguments is called by writing its (), anywhere in the path: /root/Main/Enemies:get_child_count(), /root/Main/Tail:is_visible_in_tree(), /root/Main/Arm:global_basis:get_scale():x; the call is real, so one that changes the game changes it. A method named without them is reported as is_method, and a part the value before it does not have as no_property or no_method, with the part as member and the type it was asked of as class; an is_method read carries a hint. Read at the end of the frame, after its _physics_process and _process. Works under --headless | — |
+| `--expect` | `<value>` | Fail the run unless a value in the running tree is what it should be: &lt;node path&gt;:&lt;property&gt;&lt;op&gt;&lt;value&gt;, with @&lt;frame&gt; before the operator, e.g. "/root/Main/Score:text@30=Score: 1", "/root/Main/Player:position:x&gt;100", /root/Main:target!=null; repeatable. Operators: =, !=, &lt;, &lt;=, &gt;, &gt;=. The value is Godot's text for it or, for a String, the text itself with no quotes; numbers and vectors are compared approximately; a node reference matches the node's path or its name. A method that takes no arguments is called by writing its (), anywhere in the path: "/root/Main/Enemies:get_child_count()=2", "/root/Main/Arm:global_basis:get_scale():x=2". A node with no property takes =absent or =present, /root/LegacyAudio=absent, which is how to assert that something is gone; any other expectation on a node that is not there fails. Returned in expectations, each with actual value, pass and, when it failed, reason. Works under --headless, where it replaces reading a frame | — |
 | `--log-lines` | `<n>` | Lines of the log to return inline as log_tail | `40` |
 
 ### `godot-cli project show`
@@ -2306,9 +2312,9 @@ godot-cli project show [options]
 
 ### `godot-cli project validate`
 
-Find every reference to a file that is not in the project, without starting Godot
+Find every reference to a file that is not in the project, and what scene validate finds in every scene, without starting Godot
 
-Reads project.godot, every .tscn and .tres, and every .gd under the project, and looks up each file they name. Godot reports a missing file only when something loads it, so project run finds the ones on the path the run took; this finds the rest, such as a scene reached from a menu. When the project shows where a missing file went, the issue says so: found_at is the file that now carries the reference's uid (found_by uid, which a rename or a move by hand leaves intact), or else the only file of the same name (found_by name); scene retarget-ext &lt;scene&gt; --from &lt;missing&gt; --to &lt;found_at&gt; repoints a scene, and a script is edited by hand. Errors, which exit 1: an ext_resource whose file is gone (Godot refuses the whole scene), one whose file is there while the project's uid cache still maps its uid to a file that is gone (uid_path_mismatch: Godot follows the uid first, so the scene fails until project import rewrites the cache, as project run does before it runs), a preload or a path after extends that is gone (the script does not compile), the main scene (run/main_scene.mobile and other per-platform ones included), and an autoload. Warnings: a load() of a literal res:// path that is gone, which fails only when that line runs, and any other res:// path in project.godot, such as the icon. Not looked at: a .translation whose .csv is there, since Godot writes it on import; a path built at run time, a load() of a path with no res://, C# and shaders, files under a folder with .gdignore or a name starting with a dot, and an ext_resource whose uid the project's uid cache maps to a file that is there, since Godot loads by uid first (scene validate reports that one as uid_path_mismatch). This checks only that files exist: scene validate checks what is inside a scene. A path that differs from the file only in letter case passes on macOS and Windows and fails in an exported game. It reads the first 64 KiB of each scene, where the ext_resource lines are, and each path is looked up once, so a project of thousands of files takes well under a second; duration_ms says what it took. Result data: path, issues (severity, kind, file, line, missing, or cache_path on a uid_path_mismatch, found_at and found_by when known, message), missing_files (each distinct path with how many references name it), error_count, warning_count, scenes_checked, scripts_checked, references_checked, duration_ms, summary.
+Reads project.godot, every .tscn and .tres, and every .gd under the project, and looks up each file they name. Then it runs scene validate on every .tscn, so what is wrong inside a scene (a node reference to a node that is not there, a property the class lacks) is found here too: those are in scene_issues, each with its file and line, an error among them exits 1, and --no-scenes skips the pass. Godot reports a missing file only when something loads it, so project run finds the ones on the path the run took; this finds the rest, such as a scene reached from a menu. When the project shows where a missing file went, the issue says so: found_at is the file that now carries the reference's uid (found_by uid, which a rename or a move by hand leaves intact), or else the only file of the same name (found_by name). A script names a path and no uid, so for a preload, load or extends of a renamed file it looks for the uid the old path had: in the project's uid cache, which keeps it until the next import (found_by cached_uid), and in any scene or resource that still names the old path beside a uid (found_by scene_uid). When nothing in the project still ties the old path to a uid, git is asked, when the project is in a git work tree: a rename it has committed or staged, or an untracked file with the bytes of one it finds deleted (found_by git). Failing that there is no found_at. scene retarget-ext &lt;scene&gt; --from &lt;missing&gt; --to &lt;found_at&gt; repoints a scene, and a script is edited by hand. Errors, which exit 1: an ext_resource whose file is gone (Godot refuses the whole scene), one whose file is there while the project's uid cache still maps its uid to a file that is gone (uid_path_mismatch: Godot follows the uid first, so the scene fails until project import rewrites the cache, as project run does before it runs), a preload or a path after extends that is gone (the script does not compile), the main scene (run/main_scene.mobile and other per-platform ones included), and an autoload. Warnings: a load() of a literal res:// path that is gone, which fails only when that line runs, any other res:// path in project.godot, such as the icon, and a .import file whose source_file line names where its asset used to be (stale_import_source, with the old path as source_file: the asset was moved by hand with its .import file, the game loads it either way, and project import rewrites the line). Not looked at: a .translation whose .csv is there, since Godot writes it on import; a path built at run time, a load() of a path with no res://, C# and shaders, and files under a folder with .gdignore or a name starting with a dot. An ext_resource whose path is gone but whose uid the project's uid cache maps to a file that is there is a warning, stale_reference_path, with the old path as stale_path and the file as found_at: Godot loads by uid first, so the game runs, and scene retarget-ext rewrites the path (scene validate reports the same). This checks only that files exist: scene validate checks what is inside a scene. A path that differs from the file only in letter case passes on macOS and Windows and fails in an exported game. It reads the first 64 KiB of each scene, where the ext_resource lines are, and each path is looked up once, so a project of thousands of files takes well under a second; duration_ms says what it took. Result data: path, issues (severity, kind, file, line, missing, or cache_path on a uid_path_mismatch, source_file on a stale_import_source and stale_path on a stale_reference_path, found_at and found_by when known, message), missing_files (each distinct path with how many references name it), error_count and warning_count (totals: error_count is 0 exactly when the command passes), file_error_count and file_warning_count (the part in issues), scene_issues (severity, kind, file, line, message, for everything scene validate reports that is not a file reference already in issues), scene_error_count and scene_warning_count (the part in scene_issues), scenes_validated, scenes_checked, scripts_checked, references_checked, duration_ms, summary.
 
 ```
 godot-cli project validate [options]
@@ -2319,12 +2325,13 @@ godot-cli project validate [options]
 | Option | Value | Description | Default |
 |--------|-------|-------------|---------|
 | `--project-root` | `<path>` | Godot project root (directory containing project.godot) | — |
+| `--no-scenes` | — | Check file references only, and do not run scene validate on each scene: quicker on a project of thousands of scenes | — |
 
 ### `godot-cli project move`
 
 Move or rename a file and repoint every reference to it
 
-Renames the file with its .uid and .import sidecars, rewrites every ext_resource path in the project's scenes and resources, repoints catalog manifests, and updates project.godot settings such as the main scene and autoloads. Paths are res:// or project-relative.
+Renames the file with its .uid and .import sidecars, rewrites every ext_resource path in the project's scenes and resources, repoints catalog manifests, and updates project.godot settings such as the main scene and autoloads. It also repoints the path where it is written as a string: in a script or shader (.gd, .cs, .gdshader, .gdshaderinc), a preload, a load, a path after extends or a constant holding it, and in a scene or resource, a property holding it as text, as an @export_file variable does. Only a whole literal is changed, "res://ui/menu.tscn" in double or single quotes: a path built from pieces at run time is left alone. A path a .gd script gives with no res:// in a preload, a load or after extends (preload("enemy.gd"), which Godot reads from the script's own folder) is followed too: one that names the moved file becomes its new res:// path, and when the script itself moves to another folder each such path in it is written out in full. The moved files' entries in Godot's uid cache (.godot/uid_cache.bin) are rewritten, so the project validates and runs without an import after the move. Paths are res:// or project-relative. Result data: moves (from, to, references_retargeted, and script_references_retargeted and path_strings_retargeted when not zero), sidecars_moved, files_changed, references_retargeted (ext_resource lines), script_references_retargeted, path_strings_retargeted, manifests_updated, settings_updated, changed_files, uid_cache_updated (when the project has a uid cache), dry_run, summary.
 
 ```
 godot-cli project move [options]
@@ -2336,7 +2343,7 @@ godot-cli project move [options]
 |--------|-------|-------------|---------|
 | `--rename-ids` | — | Re-seed ext_resource ids from the new file name, so a Script_player id stops naming a file called hero.gd; ids already in use are left alone | — |
 | `--godot` | `<path>` | Godot binary; default $GODOT, then godot on PATH, then the macOS app bundle | — |
-| `--import` | — | Run Godot's headless import after the move, so its uid cache stops mapping the old path and validation stops reporting uid_path_mismatch | — |
+| `--import` | — | Run Godot's headless import after the move. The move already rewrites the moved files' entries in Godot's uid cache, so this is for when Godot's own scan is wanted as well | — |
 | `--from` | `<value>` | Current path (res://scripts/player.gd or scripts/player.gd), or a folder to rename; repeatable, to move several files into the folder --to names in one call (required) | — |
 | `--to` | `<value>` | New path. With several --from, or ending in /, the folder the files go into, keeping their names: --from res://player.tscn --from res://player.gd --to res://actors/player/. For a folder --from, the folder's new path (required) | — |
 | `--dry-run` | — | Report what would change without moving or writing | — |
@@ -2542,7 +2549,8 @@ godot-cli project autoload [options]
 | Subcommand | Summary |
 |------------|---------|
 | [`list`](#godot-cli-project-autoload-list) | List autoload entries |
-| [`apply`](#godot-cli-project-autoload-apply) | Apply autoload intent JSON (merge by name; optional replace_all) |
+| [`apply`](#godot-cli-project-autoload-apply) | Apply autoload intent JSON (merge by name; optional remove list and replace_all) |
+| [`remove`](#godot-cli-project-autoload-remove) | Remove autoloads by name, leaving the others as they are |
 | [`validate`](#godot-cli-project-autoload-validate) | Validate autoload paths and names |
 
 ### `godot-cli project autoload list`
@@ -2561,7 +2569,9 @@ godot-cli project autoload list [options]
 
 ### `godot-cli project autoload apply`
 
-Apply autoload intent JSON (merge by name; optional replace_all)
+Apply autoload intent JSON (merge by name; optional remove list and replace_all)
+
+Each entry of autoloads is added, or replaces the one of the same name; remove takes names out; replace_all clears the section first. Result data: path, intent, applied_names, added_count, replaced_count, removed_count, removed_names and not_present when remove was given, dry_run, summary.
 
 ```
 godot-cli project autoload apply [options]
@@ -2572,10 +2582,33 @@ godot-cli project autoload apply [options]
 | Option | Value | Description | Default |
 |--------|-------|-------------|---------|
 | `--project-root` | `<path>` | Godot project root (directory containing project.godot) | — |
-| `--intent` | `<path>` | Intent JSON file: {"autoloads": [{"name": "GameState", "path": "res://scripts/game_state.gd", "singleton": true}], "replace_all": false} | — |
+| `--intent` | `<path>` | Intent JSON file: {"autoloads": [{"name": "GameState", "path": "res://scripts/game_state.gd", "singleton": true}], "remove": ["OldState"], "replace_all": false}; autoloads may be left out when only removing | — |
 | `--intent-json` | `<value>` | The intent itself, instead of a file; the same document the intent option describes | — |
 | `--file` | `<path>` | Alias for --intent | — |
 | `--dry-run` | — | Apply in memory without writing project.godot | — |
+
+### `godot-cli project autoload remove`
+
+Remove autoloads by name, leaving the others as they are
+
+project autoload remove GameState, or several names. The other autoloads and their order are untouched. Exits 1 when none of the names was an autoload. Result data: path, removed, not_present, dry_run, summary.
+
+```
+godot-cli project autoload remove [options] <names>...
+```
+
+**Arguments**
+
+| Argument | Description |
+|----------|-------------|
+| `<names>...` | One or more autoload names, as project autoload list gives them |
+
+**Options**
+
+| Option | Value | Description | Default |
+|--------|-------|-------------|---------|
+| `--project-root` | `<path>` | Godot project root (directory containing project.godot) | — |
+| `--dry-run` | — | Report what would be removed without writing project.godot | — |
 
 ### `godot-cli project autoload validate`
 

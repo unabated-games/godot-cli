@@ -16,6 +16,7 @@ const node_section_order = @import("node_section_order.zig");
 const scene_connections = @import("scene_connections.zig");
 const resource_uid_lookup = @import("resource_uid_lookup.zig");
 const binary_resource = @import("binary_resource.zig");
+const placement_fold = @import("placement_fold.zig");
 
 pub const ValidateContext = struct {
     cache: ?*const uid_cache.Cache = null,
@@ -541,13 +542,34 @@ pub fn validateDocument(
                         } else if (section.header.getString("path")) |path| {
                             const cached_path = c.pathForId(uid).?;
                             if (!std.mem.eql(u8, cached_path, path)) {
-                                try report.add(
-                                    allocator,
-                                    .err,
-                                    "uid_path_mismatch",
-                                    "ext_resource uid maps to a different path in uid_cache.bin; after moving files the cache is stale until Godot imports again (godot --headless --path . --import --quit)",
-                                    section.line,
-                                );
+                                // Godot follows the uid before the path, so
+                                // which of the two files is on disk decides
+                                // what the mismatch means.
+                                const named_there = resExists(allocator, ctx, path);
+                                const cached_there = resExists(allocator, ctx, cached_path);
+                                if (named_there == false and cached_there == true) {
+                                    const msg = try std.fmt.allocPrint(allocator, "{s} is gone, but this reference's uid finds the file at {s}, so Godot loads it and only the path written here is stale. scene retarget-ext {s} --from {s} --to {s} rewrites it, as a save in the editor does", .{
+                                        path,
+                                        cached_path,
+                                        if (ctx.resource_path) |own| (if (std.mem.startsWith(u8, own, "res://")) own["res://".len..] else own) else "<this scene>",
+                                        path,
+                                        cached_path,
+                                    });
+                                    defer allocator.free(msg);
+                                    try report.add(allocator, .warning, "stale_reference_path", msg, section.line);
+                                } else if (named_there == true and cached_there == true) {
+                                    const msg = try std.fmt.allocPrint(allocator, "this reference names {s}, but its uid is the one the project's uid cache gives {s}, and both files are there: Godot follows the uid and loads {s}. Give the line the uid of the file it names (uid read prints it), or drop the uid", .{ path, cached_path, cached_path });
+                                    defer allocator.free(msg);
+                                    try report.add(allocator, .err, "uid_path_mismatch", msg, section.line);
+                                } else {
+                                    try report.add(
+                                        allocator,
+                                        .err,
+                                        "uid_path_mismatch",
+                                        "ext_resource uid maps to a different path in uid_cache.bin; after moving files the cache is stale until Godot imports again (godot-cli project import --project-root ., or project move --import)",
+                                        section.line,
+                                    );
+                                }
                             }
                         }
                     }
@@ -637,6 +659,17 @@ pub fn validateDocument(
             defer allocator.free(msg);
             try report.add(allocator, .err, "node_reference_unlisted", msg, item.line);
         }
+        // A reference that is listed and still comes out wrong: no node at
+        // the path, or a node the variable's type refuses.
+        for (try node_refs.targetIssues(scratch.allocator(), doc, .{ .project_root = ctx.project_root, .io = ctx.io })) |item| {
+            const msg = try referenceTargetMessage(allocator, item);
+            defer allocator.free(msg);
+            try report.add(allocator, .err, switch (item.kind) {
+                .missing => "node_reference_target_missing",
+                .wrong_class => "node_reference_wrong_class",
+                .absolute => "node_reference_absolute_path",
+            }, msg, item.line);
+        }
     }
     // Sections aimed at a node inside an instance. One with a type is a new
     // node to Godot, and one for a node the instanced scene does not have
@@ -646,6 +679,16 @@ pub fn validateDocument(
         defer scratch.deinit();
         const arena = scratch.allocator();
         if (try instance_tree.build(arena, doc, .{ .project_root = ctx.project_root, .io = ctx.io })) |tree| {
+            // An override has no type of its own, so its values are checked
+            // against the class of the node it changes. A name that class
+            // lacks is unknownScriptProperties' to judge, which reads scripts.
+            for (doc.sections.items, 0..) |*section, section_index| {
+                if (!std.mem.eql(u8, section.header.name, "node")) continue;
+                if (section.header.getString("type") != null or section.header.getString("instance") != null) continue;
+                const node = (try instance_tree.nodeOfSection(arena, &tree, section_index)) orelse continue;
+                if (node.class.len == 0 or class_info.findClass(node.class) == null) continue;
+                try checkSectionProperties(allocator, section, node.class, true, true, &report);
+            }
             for (tree.redeclared) |item| {
                 const section = &doc.sections.items[item.section_index];
                 const msg = try std.fmt.allocPrint(arena, "node {s} under {s} has a type, so Godot adds it as a new node, but the instanced scene already has {s}/{s}: that node keeps its own values, and the scene gains a second one beside it. An override of a node inside an instance carries no type. Any godot-cli write to this scene rewrites the section as the override (scene normalize does only that)", .{ section.header.getString("name") orelse "", section.header.getString("parent") orelse "", item.parent, item.name });
@@ -960,7 +1003,10 @@ pub fn unknownScriptProperties(allocator: std.mem.Allocator, doc: *const documen
     if (ctx.project_root == null or ctx.io == null) return found.items;
     var chains: std.StringHashMapUnmanaged(?ChainVariables) = .empty;
 
-    for (doc.sections.items) |*section| {
+    var tree: ?instance_tree.Tree = null;
+    var tree_built = false;
+
+    for (doc.sections.items, 0..) |*section, section_index| {
         if (!std.mem.eql(u8, section.header.name, "node")) continue;
         const own = scriptRefOf(allocator, doc, section);
         if (own == .unreadable) continue;
@@ -978,7 +1024,35 @@ pub fn unknownScriptProperties(allocator: std.mem.Allocator, doc: *const documen
             class = base.class;
             script = if (own == .script) own.script else base.script;
             instanced_from = scene_path;
-        } else continue; // an override inside an instance, typed elsewhere
+        } else {
+            // An override of a node inside an instance: the scene that made
+            // the node says what class it is and which script it carries.
+            if (!tree_built) {
+                tree = try instance_tree.build(allocator, doc, .{ .project_root = ctx.project_root, .io = ctx.io });
+                tree_built = true;
+            }
+            const built = if (tree) |*value| value else continue;
+            const node = (try instance_tree.nodeOfSection(allocator, built, section_index)) orelse continue;
+            if (node.class.len == 0 or node.unread) continue;
+            class = node.class;
+            if (node.source_doc) |source| {
+                const made = scriptRefOf(allocator, source, &source.sections.items[node.source_section]);
+                if (made == .unreadable) continue;
+                if (own == .script) {
+                    script = own.script;
+                } else if (made == .script) {
+                    script = made.script;
+                } else if (node.scene_path) |scene_path| {
+                    script = (instancedRoot(allocator, ctx, scene_path, 0) orelse continue).script;
+                }
+            } else {
+                // A node read from a binary scene, a model's: its table says
+                // whether it carries a script. One it does carry is not
+                // read, so a name the class lacks is left alone there.
+                if (node.binary_script != false or node.scene_path != null) continue;
+                if (own == .script) script = own.script;
+            }
+        }
 
         if (class_info.findClass(class) == null) continue;
         var variables: []const []const u8 = &.{};
@@ -1371,9 +1445,230 @@ fn isWriteNote(name: []const u8) bool {
 
 fn unstoredPlacementMessage(allocator: std.mem.Allocator, node_type: []const u8, name: []const u8) ![]u8 {
     return allocator.print(
-        "{s}.{s} is never saved: a 3D node stores its placement as transform, so Godot loads this line and then writes transform in its place on the next save. Set transform as the editor does; Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, x, y, z) places the node at (x, y, z)",
+        "{s}.{s} is never saved: a 3D node stores its placement as transform, so Godot loads this line and then writes transform in its place on the next save. scene normalize <this scene> rewrites the line as that transform; to set it by hand, Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, x, y, z) places the node at (x, y, z)",
         .{ node_type, name },
     );
+}
+
+/// Whether a `res://` path is a file in the project; null when there is no
+/// project root to look under.
+fn resExists(allocator: std.mem.Allocator, ctx: ValidateContext, res_path: []const u8) ?bool {
+    const project_root = ctx.project_root orelse return null;
+    const io = ctx.io orelse return null;
+    const fs_path = (project_config.resPathToFilesystem(allocator, project_root, res_path) catch return null) orelse return null;
+    defer allocator.free(fs_path);
+    std.Io.Dir.cwd().access(io, fs_path, .{}) catch return false;
+    return true;
+}
+
+fn referenceTargetMessage(allocator: std.mem.Allocator, item: node_refs.TargetIssue) ![]u8 {
+    return switch (item.kind) {
+        .absolute => std.fmt.allocPrint(allocator, "{s} on node {s} is set to {s}, a path from the root of the running tree. Godot follows a node reference while it builds the scene, before the scene is in the tree, where such a path finds nothing: the variable is null and the log says \"Can't use get_node() with absolute paths from outside the active scene tree\". Write the path from {s} itself (../Sibling), or %Name for a node with a unique name", .{ item.property, item.node, item.path, item.node }),
+        .missing => if (std.mem.indexOfScalar(u8, item.path, '%') != null)
+            std.fmt.allocPrint(allocator, "{s} on node {s} points at {s}, and no node the scene owns has that unique name (unique_name_in_owner = true), so Godot sets the variable to null when the scene loads and logs nothing", .{ item.property, item.node, item.path })
+        else
+            std.fmt.allocPrint(allocator, "{s} on node {s} points at {s}, and there is no node there: the path is followed from {s} itself and stops at {s}, so Godot sets the variable to null when the scene loads and logs nothing{s}{s}", .{
+                item.property,
+                item.node,
+                item.path,
+                item.node,
+                if (std.mem.eql(u8, item.reached, ".")) "the scene root" else item.reached,
+                if (item.stopped_at_holder) ". A path to a sibling starts with ../" else "",
+                if (item.reached_children.len == 0) "" else try std.fmt.allocPrint(allocator, ". The nodes at the place it stops are: {s}{s}. scene set-property <this scene> --node-name {s} --property {s} --value 'NodePath(\"{s}\")' sets the path", .{
+                    try std.mem.join(allocator, ", ", item.reached_children),
+                    if (item.reached_fitting.len == 0) "" else try std.fmt.allocPrint(allocator, " (of those, {s} {s} the declared type {s})", .{ try std.mem.join(allocator, ", ", item.reached_fitting), if (item.reached_fitting.len == 1) "fits" else "fit", item.declared }),
+                    item.node,
+                    item.property,
+                    if (item.suggested_path.len != 0) item.suggested_path else "<path>",
+                }),
+            }),
+        .wrong_class => std.fmt.allocPrint(allocator, "{s} on node {s} points at {s}, which is a {s}, but the script declares {s} as {s}, so the variable does not take it and is null when the scene loads", .{ item.property, item.node, item.path, item.found_class, item.property, item.declared }),
+    };
+}
+
+/// `unstoredPlacements` for overrides: a `position`, `rotation` or `scale`
+/// set on a 3D node inside an instance, whose class the instanced scene
+/// gives. Godot never stores those either.
+pub fn unstoredOverridePlacements(allocator: std.mem.Allocator, doc: *const document.Document, ctx: ValidateContext) ![]WriteNote {
+    var found: std.ArrayList(WriteNote) = .empty;
+    if (ctx.project_root == null or ctx.io == null) return found.items;
+    var tree: ?instance_tree.Tree = null;
+    var tree_built = false;
+    for (doc.sections.items, 0..) |*section, section_index| {
+        if (!std.mem.eql(u8, section.header.name, "node")) continue;
+        if (section.header.getString("type") != null or section.header.getString("instance") != null) continue;
+        var placed = false;
+        for (section.properties.items) |line| {
+            const equals = std.mem.indexOfScalar(u8, line.raw, '=') orelse continue;
+            if (isWriteNote(std.mem.trim(u8, line.raw[0..equals], " \t"))) placed = true;
+        }
+        if (!placed) continue;
+        if (!tree_built) {
+            tree = try instance_tree.build(allocator, doc, .{ .project_root = ctx.project_root, .io = ctx.io });
+            tree_built = true;
+        }
+        const built = if (tree) |*value| value else continue;
+        const node = (try instance_tree.nodeOfSection(allocator, built, section_index)) orelse continue;
+        if (node.class.len == 0 or class_info.findClass(node.class) == null or !class_info.descendsFrom(node.class, "Node3D")) continue;
+        const node_name = section.header.getString("name") orelse "";
+        const parent = section.header.getString("parent") orelse "";
+        for (section.properties.items) |line| {
+            const equals = std.mem.indexOfScalar(u8, line.raw, '=') orelse continue;
+            const name = std.mem.trim(u8, line.raw[0..equals], " \t");
+            if (!isWriteNote(name) or class_info.findProperty(node.class, name) == null) continue;
+            const base = try unstoredPlacementMessage(allocator, node.class, name);
+            try found.append(allocator, .{
+                .key = try allocator.print("{s}|{s}|{s}", .{ parent, node_name, name }),
+                .message = try allocator.print("{s}: {s}. This node is inside an instance, so its transform also carries the placement the instanced scene gave it, which a transform written here replaces", .{ node_name, base }),
+            });
+        }
+    }
+    return found.items;
+}
+
+/// The node section of `doc` at `parts`, the node's path under the scene's
+/// root; the root itself for no parts.
+fn sectionAtPath(allocator: std.mem.Allocator, doc: *const document.Document, parts: []const []const u8) !?*const document.Section {
+    const want_parent = if (parts.len <= 1) "." else try std.mem.join(allocator, "/", parts[0 .. parts.len - 1]);
+    for (doc.sections.items) |*candidate| {
+        if (!std.mem.eql(u8, candidate.header.name, "node")) continue;
+        const parent = candidate.header.getString("parent") orelse {
+            if (parts.len == 0) return candidate;
+            continue;
+        };
+        if (parts.len == 0) continue;
+        if (std.mem.eql(u8, parent, want_parent) and std.mem.eql(u8, candidate.header.getString("name") orelse "", parts[parts.len - 1])) return candidate;
+    }
+    return null;
+}
+
+fn appendPlacementLines(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), section: *const document.Section) !void {
+    for (section.properties.items) |line| {
+        const equals = std.mem.indexOfScalar(u8, line.raw, '=') orelse continue;
+        const name = std.mem.trim(u8, line.raw[0..equals], " \t");
+        // One that changes how the others are read goes along, so the fold
+        // sees it and leaves the node alone.
+        if (std.mem.eql(u8, name, "transform") or isWriteNote(name) or placement_fold.isBlocker(name)) try out.append(allocator, line.raw);
+    }
+}
+
+/// The placement lines Godot has applied to the node at `parts` of `doc` by
+/// the time `doc`'s own section for it is read, oldest first: those of the
+/// section that makes the node, in whichever scene that is, then those of
+/// each override between. With `own`, `doc`'s section is counted too. False
+/// when the chain cannot be followed to a section with a type, as through a
+/// model, whose placement is in its import.
+fn placementBefore(allocator: std.mem.Allocator, ctx: ValidateContext, doc: *const document.Document, parts: []const []const u8, own: bool, depth: usize, binary_made: ?[]const u8, out: *std.ArrayList([]const u8)) !bool {
+    if (depth > 8) return false;
+    const here = try sectionAtPath(allocator, doc, parts);
+    if (here) |section| {
+        if (section.header.getString("type") != null) {
+            if (own) try appendPlacementLines(allocator, out, section);
+            return true;
+        }
+    }
+    // Not made here: an instance on the way up brought it.
+    var cut: usize = parts.len + 1;
+    while (cut > 0) {
+        cut -= 1;
+        const carrier = (try sectionAtPath(allocator, doc, parts[0..cut])) orelse continue;
+        const instance = carrier.header.getString("instance") orelse continue;
+        const scene_path = extPathOf(doc, instance) orelse return false;
+        if (!std.mem.endsWith(u8, scene_path, ".tscn")) {
+            // A model, or a binary scene: the node was made there, and the
+            // caller read from its node table what it was given.
+            try out.append(allocator, binary_made orelse return false);
+        } else {
+            const scene_file = (project_config.resPathToFilesystem(allocator, ctx.project_root.?, scene_path) catch return false) orelse return false;
+            const made = try allocator.create(document.Document);
+            made.* = document.parseFile(allocator, ctx.io.?, scene_file) catch return false;
+            if (!try placementBefore(allocator, ctx, made, parts[cut..], true, depth + 1, binary_made, out)) return false;
+        }
+        if (own) if (here) |section| try appendPlacementLines(allocator, out, section);
+        return true;
+    }
+    return false;
+}
+
+/// Fold `position`, `rotation` and `scale` written on a 3D node another scene
+/// makes, an instance or a node inside one, into the `transform` line Godot
+/// stores, starting from the placement the node has by then: what the scene
+/// that makes it gave it, a model's binary scene included, and what each
+/// scene between changed. A node whose maker cannot be read is left as written.
+/// Returns the names of the nodes folded.
+/// A node whose placement lines a fold replaced, and which lines they were.
+pub const FoldedNode = struct { name: []const u8, lines: []const u8 };
+
+pub fn foldOverridePlacements(allocator: std.mem.Allocator, doc: *document.Document, ctx: ValidateContext, skip: []const bool) ![]const FoldedNode {
+    var folded: std.ArrayList(FoldedNode) = .empty;
+    if (ctx.project_root == null or ctx.io == null) return folded.items;
+    var tree: ?instance_tree.Tree = null;
+    var tree_built = false;
+    for (doc.sections.items, 0..) |*section, section_index| {
+        if (!std.mem.eql(u8, section.header.name, "node")) continue;
+        if (section.header.getString("type") != null) continue;
+        if (section_index < skip.len and skip[section_index]) continue;
+        var placed = false;
+        for (section.properties.items) |line| {
+            const equals = std.mem.indexOfScalar(u8, line.raw, '=') orelse continue;
+            if (isWriteNote(std.mem.trim(u8, line.raw[0..equals], " \t"))) placed = true;
+        }
+        if (!placed) continue;
+        if (!tree_built) {
+            tree = try instance_tree.build(allocator, doc, .{ .project_root = ctx.project_root, .io = ctx.io });
+            tree_built = true;
+        }
+        const built = if (tree) |*value| value else continue;
+        const node = (try instance_tree.nodeOfSection(allocator, built, section_index)) orelse continue;
+        if (node.class.len == 0 or class_info.findClass(node.class) == null or !class_info.descendsFrom(node.class, "Node3D")) continue;
+
+        var parts: std.ArrayList([]const u8) = .empty;
+        if (section.header.getString("parent")) |parent| {
+            if (!std.mem.eql(u8, parent, ".")) {
+                var names = std.mem.splitScalar(u8, parent, '/');
+                while (names.next()) |name| try parts.append(allocator, name);
+            }
+            try parts.append(allocator, section.header.getString("name") orelse continue);
+        }
+        var lines: std.ArrayList([]const u8) = .empty;
+        // A node a binary scene made has no section to read; its table
+        // gave the tree what the scene placed it with, or nothing, which is
+        // a node left where its parent is.
+        var binary_made: ?[]const u8 = null;
+        if (node.binary_script != null) {
+            const values = node.binary_transform orelse [12]f32{ 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
+            var text: std.ArrayList(u8) = .empty;
+            try text.appendSlice(allocator, "transform = Transform3D(");
+            for (values, 0..) |value, at| {
+                if (at != 0) try text.appendSlice(allocator, ", ");
+                try text.appendSlice(allocator, try std.fmt.allocPrint(allocator, "{d}", .{value}));
+            }
+            try text.append(allocator, ')');
+            binary_made = text.items;
+        }
+        if (!try placementBefore(allocator, ctx, doc, parts.items, false, 0, binary_made, &lines)) continue;
+        var base: document.Section = .{ .line = 0, .header = section.header, .properties = .empty };
+        for (lines.items) |raw| try base.properties.append(allocator, .{ .line = 0, .raw = raw });
+        const phrase = try placement_fold.placementPhrase(allocator, section);
+        if (!(placement_fold.foldOnto(allocator, section, &base) catch false)) continue;
+        try folded.append(allocator, .{ .name = try allocator.dupe(u8, section.header.getString("name") orelse "?"), .lines = phrase });
+    }
+    return folded.items;
+}
+
+/// The node references `scene validate` would report as pointing at nothing
+/// or at a node of the wrong class, so a write that sets one can say so at
+/// once: Godot loads such a scene and logs nothing.
+pub fn badReferenceTargets(allocator: std.mem.Allocator, doc: *const document.Document, ctx: ValidateContext) ![]WriteNote {
+    var found: std.ArrayList(WriteNote) = .empty;
+    for (try node_refs.targetIssues(allocator, doc, .{ .project_root = ctx.project_root, .io = ctx.io })) |item| {
+        try found.append(allocator, .{
+            .key = try std.fmt.allocPrint(allocator, "{s}|{s}|{s}", .{ item.node, item.property, item.path }),
+            .message = try referenceTargetMessage(allocator, item),
+            .line = item.line,
+        });
+    }
+    return found.items;
 }
 
 /// A warning keyed so a write can tell the ones it introduced from ones the
@@ -1411,7 +1706,6 @@ pub fn unstoredPlacements(allocator: std.mem.Allocator, doc: *const document.Doc
 }
 
 fn checkPropertyTypes(allocator: std.mem.Allocator, doc: *const document.Document, report: *Report) !void {
-    const variant_parse = @import("variant/parse.zig");
     for (doc.sections.items) |*section| {
         // Nodes, and the resources beside them: a sub_resource's bg_color is
         // as wrong as a node's, and both carry their class in `type`.
@@ -1432,46 +1726,53 @@ fn checkPropertyTypes(allocator: std.mem.Allocator, doc: *const document.Documen
         // property is left alone whenever one of them is in play.
         const unknown_ok = section.header.getString("instance") != null or
             sectionHasScript(section);
+        try checkSectionProperties(allocator, section, node_type, is_node, unknown_ok, report);
+    }
+}
 
-        for (section.properties.items) |line| {
-            const equals = std.mem.indexOfScalar(u8, line.raw, '=') orelse continue;
-            const name = std.mem.trim(u8, line.raw[0..equals], " \t");
-            const value_text = std.mem.trim(u8, line.raw[equals + 1 ..], " \t");
-            if (name.len == 0 or value_text.len == 0) continue;
+/// The property lines of one section against `node_type`: a value of the
+/// wrong type, a 3D placement Godot never stores and, unless `unknown_ok`, a
+/// name the class does not have.
+fn checkSectionProperties(allocator: std.mem.Allocator, section: *const document.Section, node_type: []const u8, is_node: bool, unknown_ok: bool, report: *Report) !void {
+    const variant_parse = @import("variant/parse.zig");
+    for (section.properties.items) |line| {
+        const equals = std.mem.indexOfScalar(u8, line.raw, '=') orelse continue;
+        const name = std.mem.trim(u8, line.raw[0..equals], " \t");
+        const value_text = std.mem.trim(u8, line.raw[equals + 1 ..], " \t");
+        if (name.len == 0 or value_text.len == 0) continue;
 
-            const property = class_info.findProperty(node_type, name) orelse {
-                if (unknown_ok) continue;
-                if (std.mem.indexOfScalar(u8, name, '/') != null) continue;
-                if (isInternalProperty(name)) continue;
-                if (isDynamicProperty(node_type, name)) continue;
-                const msg = try allocator.print(
-                    "{s} has no property {s}, so Godot keeps the line and ignores it: the setting does nothing and nothing reports it. If a script on this node declares it, attach the script and this goes away",
-                    .{ node_type, name },
-                );
-                defer allocator.free(msg);
-                try report.add(allocator, .warning, "unknown_property", msg, section.line);
-                continue;
-            };
-            if (is_node and isWriteNote(name) and class_info.descendsFrom(node_type, "Node3D")) {
-                const msg = try unstoredPlacementMessage(allocator, node_type, name);
-                defer allocator.free(msg);
-                try report.add(allocator, .warning, "property_not_stored", msg, section.line);
-                continue;
-            }
-            if (property.kinds.len == 0) continue;
-
-            var value = variant_parse.parsePropertyValue(allocator, value_text) catch continue;
-            defer value.deinit(allocator);
-            const kind = @tagName(value.kind);
-            if (class_info.kindFits(property, kind)) continue;
-
+        const property = class_info.findProperty(node_type, name) orelse {
+            if (unknown_ok) continue;
+            if (std.mem.indexOfScalar(u8, name, '/') != null) continue;
+            if (isInternalProperty(name)) continue;
+            if (isDynamicProperty(node_type, name)) continue;
             const msg = try allocator.print(
-                "{s}.{s} is {s}, and this value is {s}: Godot coerces it and the file still loads, so only the running frame shows the damage",
-                .{ node_type, name, property.type_name, kind },
+                "{s} has no property {s}, so Godot keeps the line and ignores it: the setting does nothing and nothing reports it. If a script on this node declares it, attach the script and this goes away",
+                .{ node_type, name },
             );
             defer allocator.free(msg);
-            try report.add(allocator, .err, "property_type_mismatch", msg, section.line);
+            try report.add(allocator, .warning, "unknown_property", msg, section.line);
+            continue;
+        };
+        if (is_node and isWriteNote(name) and class_info.descendsFrom(node_type, "Node3D")) {
+            const msg = try unstoredPlacementMessage(allocator, node_type, name);
+            defer allocator.free(msg);
+            try report.add(allocator, .warning, "property_not_stored", msg, section.line);
+            continue;
         }
+        if (property.kinds.len == 0) continue;
+
+        var value = variant_parse.parsePropertyValue(allocator, value_text) catch continue;
+        defer value.deinit(allocator);
+        const kind = @tagName(value.kind);
+        if (class_info.kindFits(property, kind)) continue;
+
+        const msg = try allocator.print(
+            "{s}.{s} is {s}, and this value is {s}: Godot coerces it and the file still loads, so only the running frame shows the damage",
+            .{ node_type, name, property.type_name, kind },
+        );
+        defer allocator.free(msg);
+        try report.add(allocator, .err, "property_type_mismatch", msg, section.line);
     }
 }
 

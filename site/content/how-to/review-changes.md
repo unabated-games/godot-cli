@@ -24,16 +24,20 @@ Validation exits 1 when it finds an error, and returns every issue with a line n
 | `stale_uid_for_path` | error | A `uid://` reference disagrees with the project's UID cache |
 | `nonstandard_scene_id` | warning | An id does not match the shape the editor writes, such as `1_a` instead of `1_abc12` |
 | `invalid_node_unique_id` | warning | A node's `unique_id` is not a value Godot would generate |
-| `property_type_mismatch` | error | A property's value is the wrong Variant type for its class, e.g. `visible = Vector2(1, 2)` |
+| `property_type_mismatch` | error | A property's value is the wrong Variant type for its class, e.g. `visible = Vector2(1, 2)`. An override of a node inside an instance is checked against that node's class, with `--project-root` |
 | `unknown_signal` | error | A connection names a signal the emitting class does not have, and its script does not declare, nor any script it extends |
 | `unknown_method` | warning | A connection calls a method the receiving node does not have: not in its script, nor in what the script extends, nor in its class. Godot logs "Method not found" each time the signal fires |
-| `unknown_property` | warning | A property neither the node's class nor its script declares. With `--project-root` the script, the scripts it extends and an instanced scene's root are read too. Godot sets nothing, logs nothing, and the editor's next save drops the line |
+| `unknown_property` | warning | A property neither the node's class nor its script declares. With `--project-root` the script, the scripts it extends and an instanced scene's root are read too, and an override of a node inside an instance is checked against the node it changes. Godot sets nothing, logs nothing, and the editor's next save drops the line |
 | `node_reference_unlisted` | error | A script export typed as a node is set to a NodePath, but the node's header does not list it in `node_paths`. Godot leaves the variable null and logs nothing. Needs `--project-root`; any write to the scene adds the entry |
+| `stale_reference_path` | warning | An `ext_resource` path that is gone while its uid still finds the file elsewhere. Godot loads it by uid; `scene retarget-ext` rewrites the path. Needs `--project-root` and an imported project |
+| `node_reference_target_missing` | error | A listed node reference names a path with no node at it. Godot sets the variable to null and logs nothing. Needs `--project-root` to follow a path into an instance |
+| `node_reference_wrong_class` | error | A listed node reference points at a node that is not of the declared type, such as a `Label` for `@export var target: Button`. Godot sets it to null; in a typed array it logs an error. A `%Name` is looked up among the unique names the scene owns; a path that leaves the scene is not judged |
+| `node_reference_absolute_path` | error | A listed node reference written from `/root`. Godot follows the reference while it builds the scene, before the scene is in the tree, so the variable is null and the log says so. Write the path from the node itself, or `%Name` |
 | `instance_child_redeclared` | error | A section with a `type` names a node the instanced scene already has. Godot adds a second node beside it and the first keeps its values. An override of a node inside an instance carries no `type`; any write to the scene rewrites the section as one |
 | `instance_child_missing` | warning | An override names a node the instanced scene does not have, so Godot drops it when the scene loads. The node was renamed, moved or removed there. Needs `--project-root` |
 | `unknown_theme_override` | warning | A theme override the node's class has no theme item for, such as `theme_override_colors/font_colour`, or one whose value is the wrong type. Nothing draws with it, and the editor's next save drops it |
 | `connection_node_missing` | error | A connection names a node that is not in the scene |
-| `property_not_stored` | warning | A 3D node placed with `position`, `rotation`, `scale` or the like, which the editor's next save turns into `transform` |
+| `property_not_stored` | warning | A 3D node placed with `position`, `rotation`, `scale` or the like, which the editor's next save turns into `transform`. A godot-cli write folds them into `transform` itself, so this is a line written by hand, or one beside a `quaternion`, `basis` or `rotation_order` |
 | `control_under_node2d` | warning | A `Control` under a `Node2D` has no parent rect, so anchors give it no size and it may draw nothing |
 | `dangling_ext_resource` | error | A property references an `ExtResource` id nothing declares |
 

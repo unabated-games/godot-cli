@@ -1,0 +1,15 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://unique.gd" id="1"]
+
+[node name="Main" type="Control"]
+
+[node name="Score" type="Label" parent="."]
+unique_name_in_owner = true
+
+[node name="Holder" type="Node" parent="." node_paths=PackedStringArray("a", "b", "c", "d")]
+script = ExtResource("1")
+a = NodePath("%Score")
+b = NodePath("/root/Main/Score")
+c = NodePath("%Nope")
+d = NodePath("%Score")

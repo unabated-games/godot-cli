@@ -1,4 +1,4 @@
-.TH GODOT\-CLI 1 "2026-12-04" "godot-cli 0.31.1" "godot-cli Manual"
+.TH GODOT\-CLI 1 "2026-12-09" "godot-cli 0.32.0" "godot-cli Manual"
 .SH NAME
 godot\-cli \- Create, edit, and manipulate Godot scenes and resource files
 .SH SYNOPSIS
@@ -164,10 +164,11 @@ Inspect and edit Godot scene files
 Create a new empty scene file
 .PP
 Writes a minimal gd_scene with a single root node, and with
-\-\-script a script attached to that root. Use scene node add
-to build the tree. Result data: path, uid, root_name, root_type,
-root_path, script and script_ext_id when a script was given,
-dry_run, summary.
+\-\-script a script attached to that root. Folders in \-\-output
+that do not exist yet are made. Use scene node add to build
+the tree. Result data: path, uid, root_name, root_type, root_path,
+script and script_ext_id when a script was given, dry_run,
+summary.
 .TP
 \fB\-\-output\fR \fIpath\fR
 Output .tscn path (required)
@@ -197,7 +198,10 @@ Godot res:// path for ID seeding (overrides the project root)
 Skip Godot save preparation (ID repair/sort)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -228,8 +232,11 @@ Everything about a scene in one call: nodes with properties,
 connections, references, scripts
 .PP
 The tree with each node's properties, instanced nodes resolved
-to the class they really are (with \-\-project\-root), the
-[connection] sections, every external reference with whether
+to the class they really are (with \-\-project\-root), a section
+that overrides a node inside an instance marked override with
+that node's class, a section that was meant to and is a second
+node instead marked redeclared (scene normalize repairs it),
+the [connection] sections, every external reference with whether
 it resolves, and the scripts attached to nodes. Replaces the
 node list, inspect, connection list, refs and node get calls
 a caller would otherwise make to learn one scene before changing
@@ -282,7 +289,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -334,7 +344,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -405,7 +418,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -457,7 +473,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -599,7 +618,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -653,7 +675,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -708,7 +733,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -772,7 +800,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -832,7 +863,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -920,7 +954,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -978,7 +1015,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1066,7 +1106,10 @@ Godot res:// path for ID seeding (overrides the project root)
 Skip Godot save preparation (ID repair/sort)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1147,7 +1190,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1377,7 +1423,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1472,6 +1521,22 @@ Set a property on a node section and save the scene
 Target a node with \-\-node (viewport path) or \-\-node\-name,
 or a section with \-\-section\-line. The value is Variant text,
 normalised the way the editor writes it unless \-\-raw\-value.
+\-\-property and \-\-remove can be given in one call, which
+sets some lines and takes others out. On a 3D node, position,
+rotation, rotation_degrees and scale are not stored by Godot,
+so they are written as the one transform line the node stores,
+on top of the placement it already has (for a node inside an
+instance, the one the instanced scene gives it), so position
+alone keeps the node's rotation and scale, and scale alone
+keeps where it is; written_as in the result is that line, and
+\-\-dry\-run shows it first. property, value and written in
+the result are the first property's, and with several, properties
+lists each with its value and what was written; a placement
+folded into the transform line has stored_in: transform in
+place of written. unchanged names a placement that left the
+transform as it was, such as scale of 1 on an unscaled node.
+A dry run says would update and returns preview_sections, the
+exact text of each section the write changes.
 .TP
 \fIfile\fR
 Scene or resource file (.tscn or .tres)
@@ -1504,8 +1569,16 @@ Write value verbatim without Variant normalization
 Target node by viewport path (e.g. /root/Main/Player). A path
 into an instance (/root/Main/HUD/Bar/Label, where HUD is an
 instance) writes an override of that node and marks the instance
-editable; with \-\-project\-root the instanced scene is read
-and a path it lacks is refused
+editable (see \-\-no\-editable); with \-\-project\-root the
+instanced scene is read and a path it lacks is refused
+.TP
+\fB\-\-no\-editable\fR
+With \-\-node into an instance, write the override and leave
+the instance unmarked: no [editable path=...] is added. The
+game loads the override all the same. The editor shows a node
+inside an instance only when the instance is editable, and
+a save there drops an override of one that is not, so use this
+for a scene the editor will not save
 .TP
 \fB\-\-node\-name\fR \fIvalue\fR
 Target node section by name attribute
@@ -1532,7 +1605,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1562,16 +1638,20 @@ Rewrite property values through Variant parse/format
 Repair scene\-local IDs and sort ext_resource sections for
 save
 .PP
-Runs Godot\-compatible save preparation without editing properties.
-With \-\-project\-root it also makes the two repairs every
-write makes, each reported in a message: a node reference missing
-from its node's node_paths is listed, and a section with a
-type that names a node an instanced scene already has is rewritten
-as the override of that node. changed says whether the save
-changes the file, so \-\-dry\-run answers "is this file already
-written the way a save writes it?"; a dry run also returns
-preview_sections, the exact text of each section a save would
-change or add.
+Writes the file the way a save in the editor would, changing
+no value: ids and order are prepared, and on a 3D node position,
+rotation, rotation_degrees and scale, which Godot never stores,
+become the one transform line that places the node the same
+(the fix for a property_not_stored warning; other writes fold
+only the nodes they place, this folds every one). With \-\-project\-root
+it also makes the two repairs every write makes, each reported
+in a message: a node reference missing from its node's node_paths
+is listed, and a section with a type that names a node an instanced
+scene already has is rewritten as the override of that node.
+changed says whether the save changes the file, so \-\-dry\-run
+answers "is this file already written the way a save writes
+it?"; a dry run also returns preview_sections, the exact text
+of each section a save would change or add.
 .TP
 \fIfile\fR
 Scene or resource file (.tscn or .tres)
@@ -1589,7 +1669,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1617,6 +1700,17 @@ properties
 Rewrite property values through Variant parse/format
 .SS godot\-cli scene retarget\-ext
 Replace ext_resource paths across one or more files
+.PP
+Rewrites the path of each ext_resource that names \-\-from,
+in every file given, to \-\-to. The line's uid is kept, so
+this is the fix for a stale_reference_path warning, where the
+uid still finds the file and only the path is old, and for
+a missing_file that project validate found elsewhere (found_at).
+Result data: kind, from, to, files (path and retargeted for
+each), files_changed, retargeted_count, dry_run, summary; with
+\-\-dry\-run nothing is written, the summary says would retarget
+and each file carries preview_sections, the exact text of the
+lines the write changes.
 .TP
 \fIfiles...\fR
 One or more scene or resource files
@@ -1745,7 +1839,10 @@ Godot res:// path for ID seeding (overrides the project root)
 Skip Godot save preparation (ID repair/sort)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1813,7 +1910,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1864,7 +1964,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1917,7 +2020,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -1968,7 +2074,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -2070,7 +2179,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -2122,7 +2234,10 @@ Skip Godot save preparation (ID repair/sort)
 Output path (default: overwrite input)
 .TP
 \fB\-\-dry\-run\fR
-Parse and validate edit without writing
+Do everything short of writing the file and report what the
+write would do: the summary says would, dry_run is true, and
+commands that show text return preview_sections, the sections
+the write changes
 .TP
 \fB\-\-snapshot\fR \fIpath\fR
 Before writing, copy the file as it is now to this path, for
@@ -2442,14 +2557,17 @@ Run Godot's headless import so new files get UIDs and .import
 data
 .PP
 godot \-\-headless \-\-path . \-\-import \-\-quit, from the
-project root. Run it once after adding scenes, scripts, or
-textures, before running the game or filling catalog scene_uid
-fields. Godot writes into the project as it imports: a .import
-file beside each asset, a .uid file beside each script, and
-the .godot/ folder, which holds the uid cache. Commit the .import
-and .uid files: a UID is assigned once and kept there, and
-if the file changes later, a checkout without them would be
-assigned a different one.
+project root. It also drops from godot\-cli's own id cache
+(.godot/scene_id_cache.json) the entries of files that are
+no longer in the project, as project run and project move do;
+id_cache_pruned says how many when there were any. Run it once
+after adding scenes, scripts, or textures, before running the
+game or filling catalog scene_uid fields. Godot writes into
+the project as it imports: a .import file beside each asset,
+a .uid file beside each script, and the .godot/ folder, which
+holds the uid cache. Commit the .import and .uid files: a UID
+is assigned once and kept there, and if the file changes later,
+a checkout without them would be assigned a different one.
 .TP
 \fB\-\-project\-root\fR \fIpath\fR
 Godot project root (default: current directory)
@@ -2514,12 +2632,13 @@ runs the main scene or \-\-scene with \-\-write\-movie into
 the capture folder (\-\-capture\-dir, under .godot/ by default,
 which Godot never imports), quits after \-\-frames, and reads
 the log. The result names the last frame, the log and its last
-40 lines, and every ERROR or SCRIPT ERROR line with its backtrace;
-it fails (exit 1) when Godot did not exit cleanly or the log
-holds an error, so the change is not done until this passes.
-A run can pass with a wrong layout, so read the frame as well
-as the log. \-\-press move_right@10..40 holds an input action
-over a frame range and \-\-click /root/Main/HUD/PauseButton@20
+40 lines (log_tail, left out when the game logged nothing),
+and every ERROR or SCRIPT ERROR line with its backtrace; it
+fails (exit 1) when Godot did not exit cleanly, the log holds
+an error or an \-\-expect did not hold, so the change is not
+done until this passes. A run can pass with a wrong layout,
+so read the frame as well as the log. \-\-press move_right@10..40
+holds an input action over a frame range and \-\-click /root/Main/HUD/PauseButton@20
 clicks a node, so movement and buttons can be exercised; the
 frame then shows the result. The cursor moves off the node
 after a click, so the last frame shows its normal style; \-\-keep\-cursor
@@ -2527,16 +2646,50 @@ leaves it there for the hover style, and \-\-hover <node>@<frame>
 shows it with no click at all. \-\-key enter@20 presses a real
 key, which a Button's shortcut sees and an action from \-\-press
 does not. Only the game's own cursor moves: the desktop pointer
-is never moved, and the run's window ignores it. Result data:
-frame (path of the last PNG), log, log_tail (last 40 lines),
-errors and error_count, exit and import_exit, stderr_tail,
-frames_written, frames_per_second (the project's physics tick
-rate), presses, clicks, keys, hovers, stray_keys (keys that
-reached the game without the run sending them, such as typing
-into another app while the run's window has focus), duration_ms,
-summary. Frames other than the last, and the .wav Godot writes,
-are deleted unless \-\-keep\-frames. Over MCP the frame is
-also returned as an image.
+is never moved, and the run's window ignores it. \-\-read /root/Main/Score:text
+returns a value from the running tree, and \-\-expect "/root/Main/Score:text=Score:
+1" fails the run unless it holds, so a change can be checked
+by what the game holds as well as by what a frame shows: a
+node reference that came out null, a counter that did not move,
+a node that is not there. Both take @<frame> (counted from
+1, as \-\-click does) and read at the end of that frame, which
+is the moment the picture \-\-frame\-at <frame minus 1> shows;
+without it they read at the end of the run. The run adds a
+node named GodotCliProbe to the root while it reads. Result
+data. Always sent: godot, log, exit (or signal, when Godot
+was killed), errors (an empty list when there are none) and
+error_count, frames_requested, frames_written, frames_per_second,
+presses, clicks, keys and hovers (counts, 0 when none), warning_count
+(of the game run's log, not the import's; 0 when it has no
+warnings), duration_ms, summary. Sent only when they have something
+to say: frame (no picture is written under \-\-headless), log_tail
+(the run's own read lines are not counted, so a game that printed
+nothing has none), reads, expectations and expectations_failed
+(when asked for), import_exit (not under \-\-no\-import), stderr_tail,
+stray_keys, driver_script (the script that sent input or read
+values, when the run had any), frame_at and frames_at, warnings,
+and the validate fields. In full: frame (path of the last PNG),
+log, log_tail (last 40 lines), errors and error_count, reads
+(node, property, frame, status, value, type, or class, script
+and children for a node alone), expectations (the same with
+op, expected, pass and, when it failed, reason; value is what
+the game held) and expectations_failed, warning_count, and
+warnings (the lines) when the log has any (they do not fail
+the run), validate_errors, validate_kinds and validate_scenes
+when the scene that ran, a scene it instances or one a script
+of theirs names whole in a string fails scene validate (Godot
+loads some such scenes and logs nothing, so the run says so
+in a message and passes or fails on what Godot did), exit and
+import_exit, stderr_tail, frames_written, frames_per_second
+(the project's physics tick rate), presses, clicks, keys, hovers,
+stray_keys (keys that reached the game without the run sending
+them, such as typing into another app while the run's window
+has focus), duration_ms, summary. Frames other than the last,
+and the .wav Godot writes, are deleted unless \-\-keep\-frames.
+Over MCP the last frame is also returned as an image, and so
+is each \-\-frame\-at frame, named by its path and in the order
+asked for (six pictures at most; any others stay as paths in
+frames_at).
 .TP
 \fB\-\-project\-root\fR \fIpath\fR
 Godot project root (default: current directory)
@@ -2646,6 +2799,41 @@ Also keep this frame (numbered from 0) and return it as frame_at;
 repeatable, so \-\-frame\-at 0 \-\-frame\-at 30 keeps a before\-and\-after
 pair as well as the last frame
 .TP
+\fB\-\-read\fR \fIvalue\fR
+Read a value from the running tree: <node path>:<property>,
+with @<frame> to read on a frame other than the last, e.g.
+/root/Main/Score:text, /root/Main/Player:position:x@30; repeatable.
+Returned in reads as the value in Godot's own text ("Score:
+1", Vector2(3, 4), a node's path for a node reference, null)
+with its type. A node path alone, /root/Main/HUD, returns its
+class, script and children's names. A method that takes no
+arguments is called by writing its (), anywhere in the path:
+/root/Main/Enemies:get_child_count(), /root/Main/Tail:is_visible_in_tree(),
+/root/Main/Arm:global_basis:get_scale():x; the call is real,
+so one that changes the game changes it. A method named without
+them is reported as is_method, and a part the value before
+it does not have as no_property or no_method, with the part
+as member and the type it was asked of as class; an is_method
+read carries a hint. Read at the end of the frame, after its
+_physics_process and _process. Works under \-\-headless
+.TP
+\fB\-\-expect\fR \fIvalue\fR
+Fail the run unless a value in the running tree is what it
+should be: <node path>:<property><op><value>, with @<frame>
+before the operator, e.g. "/root/Main/Score:text@30=Score:
+1", "/root/Main/Player:position:x>100", /root/Main:target!=null;
+repeatable. Operators: =, !=, <, <=, >, >=. The value is Godot's
+text for it or, for a String, the text itself with no quotes;
+numbers and vectors are compared approximately; a node reference
+matches the node's path or its name. A method that takes no
+arguments is called by writing its (), anywhere in the path:
+"/root/Main/Enemies:get_child_count()=2", "/root/Main/Arm:global_basis:get_scale():x=2".
+A node with no property takes =absent or =present, /root/LegacyAudio=absent,
+which is how to assert that something is gone; any other expectation
+on a node that is not there fails. Returned in expectations,
+each with actual value, pass and, when it failed, reason. Works
+under \-\-headless, where it replaces reading a frame
+.TP
 \fB\-\-log\-lines\fR \fIn\fR
 Lines of the log to return inline as log_tail (default: 40)
 .SS godot\-cli project show
@@ -2655,17 +2843,32 @@ Summarize key project.godot configuration
 Godot project root (directory containing project.godot)
 .SS godot\-cli project validate
 Find every reference to a file that is not in the project,
-without starting Godot
+and what scene validate finds in every scene, without starting
+Godot
 .PP
 Reads project.godot, every .tscn and .tres, and every .gd under
-the project, and looks up each file they name. Godot reports
-a missing file only when something loads it, so project run
-finds the ones on the path the run took; this finds the rest,
-such as a scene reached from a menu. When the project shows
-where a missing file went, the issue says so: found_at is the
-file that now carries the reference's uid (found_by uid, which
-a rename or a move by hand leaves intact), or else the only
-file of the same name (found_by name); scene retarget\-ext
+the project, and looks up each file they name. Then it runs
+scene validate on every .tscn, so what is wrong inside a scene
+(a node reference to a node that is not there, a property the
+class lacks) is found here too: those are in scene_issues,
+each with its file and line, an error among them exits 1, and
+\-\-no\-scenes skips the pass. Godot reports a missing file
+only when something loads it, so project run finds the ones
+on the path the run took; this finds the rest, such as a scene
+reached from a menu. When the project shows where a missing
+file went, the issue says so: found_at is the file that now
+carries the reference's uid (found_by uid, which a rename or
+a move by hand leaves intact), or else the only file of the
+same name (found_by name). A script names a path and no uid,
+so for a preload, load or extends of a renamed file it looks
+for the uid the old path had: in the project's uid cache, which
+keeps it until the next import (found_by cached_uid), and in
+any scene or resource that still names the old path beside
+a uid (found_by scene_uid). When nothing in the project still
+ties the old path to a uid, git is asked, when the project
+is in a git work tree: a rename it has committed or staged,
+or an untracked file with the bytes of one it finds deleted
+(found_by git). Failing that there is no found_at. scene retarget\-ext
 <scene> \-\-from <missing> \-\-to <found_at> repoints a scene,
 and a script is edited by hand. Errors, which exit 1: an ext_resource
 whose file is gone (Godot refuses the whole scene), one whose
@@ -2677,35 +2880,74 @@ a path after extends that is gone (the script does not compile),
 the main scene (run/main_scene.mobile and other per\-platform
 ones included), and an autoload. Warnings: a load() of a literal
 res:// path that is gone, which fails only when that line runs,
-and any other res:// path in project.godot, such as the icon.
+any other res:// path in project.godot, such as the icon, and
+a .import file whose source_file line names where its asset
+used to be (stale_import_source, with the old path as source_file:
+the asset was moved by hand with its .import file, the game
+loads it either way, and project import rewrites the line).
 Not looked at: a .translation whose .csv is there, since Godot
 writes it on import; a path built at run time, a load() of
-a path with no res://, C# and shaders, files under a folder
-with .gdignore or a name starting with a dot, and an ext_resource
-whose uid the project's uid cache maps to a file that is there,
-since Godot loads by uid first (scene validate reports that
-one as uid_path_mismatch). This checks only that files exist:
-scene validate checks what is inside a scene. A path that differs
-from the file only in letter case passes on macOS and Windows
-and fails in an exported game. It reads the first 64 KiB of
-each scene, where the ext_resource lines are, and each path
-is looked up once, so a project of thousands of files takes
-well under a second; duration_ms says what it took. Result
-data: path, issues (severity, kind, file, line, missing, or
-cache_path on a uid_path_mismatch, found_at and found_by when
-known, message), missing_files (each distinct path with how
-many references name it), error_count, warning_count, scenes_checked,
-scripts_checked, references_checked, duration_ms, summary.
+a path with no res://, C# and shaders, and files under a folder
+with .gdignore or a name starting with a dot. An ext_resource
+whose path is gone but whose uid the project's uid cache maps
+to a file that is there is a warning, stale_reference_path,
+with the old path as stale_path and the file as found_at: Godot
+loads by uid first, so the game runs, and scene retarget\-ext
+rewrites the path (scene validate reports the same). This checks
+only that files exist: scene validate checks what is inside
+a scene. A path that differs from the file only in letter case
+passes on macOS and Windows and fails in an exported game.
+It reads the first 64 KiB of each scene, where the ext_resource
+lines are, and each path is looked up once, so a project of
+thousands of files takes well under a second; duration_ms says
+what it took. Result data: path, issues (severity, kind, file,
+line, missing, or cache_path on a uid_path_mismatch, source_file
+on a stale_import_source and stale_path on a stale_reference_path,
+found_at and found_by when known, message), missing_files (each
+distinct path with how many references name it), error_count
+and warning_count (totals: error_count is 0 exactly when the
+command passes), file_error_count and file_warning_count (the
+part in issues), scene_issues (severity, kind, file, line,
+message, for everything scene validate reports that is not
+a file reference already in issues), scene_error_count and
+scene_warning_count (the part in scene_issues), scenes_validated,
+scenes_checked, scripts_checked, references_checked, duration_ms,
+summary.
 .TP
 \fB\-\-project\-root\fR \fIpath\fR
 Godot project root (directory containing project.godot)
+.TP
+\fB\-\-no\-scenes\fR
+Check file references only, and do not run scene validate on
+each scene: quicker on a project of thousands of scenes
 .SS godot\-cli project move
 Move or rename a file and repoint every reference to it
 .PP
 Renames the file with its .uid and .import sidecars, rewrites
 every ext_resource path in the project's scenes and resources,
 repoints catalog manifests, and updates project.godot settings
-such as the main scene and autoloads. Paths are res:// or project\-relative.
+such as the main scene and autoloads. It also repoints the
+path where it is written as a string: in a script or shader
+(.gd, .cs, .gdshader, .gdshaderinc), a preload, a load, a path
+after extends or a constant holding it, and in a scene or resource,
+a property holding it as text, as an @export_file variable
+does. Only a whole literal is changed, "res://ui/menu.tscn"
+in double or single quotes: a path built from pieces at run
+time is left alone. A path a .gd script gives with no res://
+in a preload, a load or after extends (preload("enemy.gd"),
+which Godot reads from the script's own folder) is followed
+too: one that names the moved file becomes its new res:// path,
+and when the script itself moves to another folder each such
+path in it is written out in full. The moved files' entries
+in Godot's uid cache (.godot/uid_cache.bin) are rewritten,
+so the project validates and runs without an import after the
+move. Paths are res:// or project\-relative. Result data: moves
+(from, to, references_retargeted, and script_references_retargeted
+and path_strings_retargeted when not zero), sidecars_moved,
+files_changed, references_retargeted (ext_resource lines),
+script_references_retargeted, path_strings_retargeted, manifests_updated,
+settings_updated, changed_files, uid_cache_updated (when the
+project has a uid cache), dry_run, summary.
 .TP
 \fB\-\-rename\-ids\fR
 Re\-seed ext_resource ids from the new file name, so a Script_player
@@ -2717,8 +2959,9 @@ Godot binary; default $GODOT, then godot on PATH, then the
 macOS app bundle
 .TP
 \fB\-\-import\fR
-Run Godot's headless import after the move, so its uid cache
-stops mapping the old path and validation stops reporting uid_path_mismatch
+Run Godot's headless import after the move. The move already
+rewrites the moved files' entries in Godot's uid cache, so
+this is for when Godot's own scan is wanted as well
 .TP
 \fB\-\-from\fR \fIvalue\fR
 Current path (res://scripts/player.gd or scripts/player.gd),
@@ -2921,15 +3164,23 @@ List autoload entries
 \fB\-\-project\-root\fR \fIpath\fR
 Godot project root (directory containing project.godot)
 .SS godot\-cli project autoload apply
-Apply autoload intent JSON (merge by name; optional replace_all)
+Apply autoload intent JSON (merge by name; optional remove
+list and replace_all)
+.PP
+Each entry of autoloads is added, or replaces the one of the
+same name; remove takes names out; replace_all clears the section
+first. Result data: path, intent, applied_names, added_count,
+replaced_count, removed_count, removed_names and not_present
+when remove was given, dry_run, summary.
 .TP
 \fB\-\-project\-root\fR \fIpath\fR
 Godot project root (directory containing project.godot)
 .TP
 \fB\-\-intent\fR \fIpath\fR
 Intent JSON file: {"autoloads": [{"name": "GameState", "path":
-"res://scripts/game_state.gd", "singleton": true}], "replace_all":
-false}
+"res://scripts/game_state.gd", "singleton": true}], "remove":
+["OldState"], "replace_all": false}; autoloads may be left
+out when only removing
 .TP
 \fB\-\-intent\-json\fR \fIvalue\fR
 The intent itself, instead of a file; the same document the
@@ -2940,6 +3191,23 @@ Alias for \-\-intent
 .TP
 \fB\-\-dry\-run\fR
 Apply in memory without writing project.godot
+.SS godot\-cli project autoload remove
+Remove autoloads by name, leaving the others as they are
+.PP
+project autoload remove GameState, or several names. The other
+autoloads and their order are untouched. Exits 1 when none
+of the names was an autoload. Result data: path, removed, not_present,
+dry_run, summary.
+.TP
+\fInames...\fR
+One or more autoload names, as project autoload list gives
+them
+.TP
+\fB\-\-project\-root\fR \fIpath\fR
+Godot project root (directory containing project.godot)
+.TP
+\fB\-\-dry\-run\fR
+Report what would be removed without writing project.godot
 .SS godot\-cli project autoload validate
 Validate autoload paths and names
 .TP

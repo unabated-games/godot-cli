@@ -17,11 +17,11 @@ pub fn build(b: *std.Build) void {
     // set a preferred release mode, allowing the user to decide how to optimize.
     const optimize = b.standardOptimizeOption(.{});
 
-    const version_string = b.option([]const u8, "version-string", "Version string embedded in the CLI") orelse "0.31.1";
+    const version_string = b.option([]const u8, "version-string", "Version string embedded in the CLI") orelse "0.32.0";
     // Release date of `version_string`, shown in the man page header. Bumped
     // with the version at release time (see RELEASING.md) rather than read
     // from the clock, so the generated docs stay byte-stable.
-    const version_date = b.option([]const u8, "version-date", "Release date (YYYY-MM-DD) of the embedded version") orelse "2026-12-04";
+    const version_date = b.option([]const u8, "version-date", "Release date (YYYY-MM-DD) of the embedded version") orelse "2026-12-09";
 
     const version_options = b.addOptions();
     version_options.addOption([]const u8, "version", version_string);
@@ -260,7 +260,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&validate_batch_smoke.step);
 
     // A node reference set through the CLI has to reach the header, and a
-    // line taken out has to leave it.
+    // line taken out has to leave it. One set to a path with no node, or to
+    // a node of the wrong class, is said at the write, once.
     const node_refs_smoke = b.addSystemCommand(&.{
         "bash", "-ec",
         \\dir=$(mktemp -d /tmp/godot_cli_node_refs_XXXXXX) &&
@@ -274,7 +275,57 @@ pub fn build(b: *std.Build) void {
         \\grep -q 'node_paths=PackedStringArray("from_base", "target")' s.tscn &&
         \\cp "$OLDPWD/test_fixtures/node_refs/unlisted.tscn" u.tscn &&
         \\out=$("$cli" scene validate u.tscn --project-root . --json) || true
-        \\test "$(echo "$out" | grep -o '"kind":"node_reference_unlisted"' | wc -l | tr -d ' ')" = 6
+        \\test "$(echo "$out" | grep -o '"kind":"node_reference_unlisted"' | wc -l | tr -d ' ')" = 6 &&
+        \\cp "$OLDPWD/test_fixtures/node_refs/targets.tscn" t.tscn &&
+        \\out=$("$cli" scene validate t.tscn --project-root . --json) || true
+        \\test "$(echo "$out" | grep -o '"kind":"node_reference_target_missing"' | wc -l | tr -d ' ')" = 2 &&
+        \\test "$(echo "$out" | grep -o '"kind":"node_reference_wrong_class"' | wc -l | tr -d ' ')" = 3 &&
+        \\echo "$out" | grep -q 'wrong on node Holder points at ../Score, which is a Label, but the script declares wrong as Button' &&
+        \\out=$("$cli" scene validate "$OLDPWD/test_fixtures/node_refs/unique.tscn" --project-root . --json) || true
+        \\test "$(echo "$out" | grep -o '"kind":"node_reference_[a-z_]*"' | sort | tr '\n' ' ')" = '"kind":"node_reference_absolute_path" "kind":"node_reference_target_missing" "kind":"node_reference_wrong_class" ' &&
+        \\echo "$out" | grep -q 'c on node Holder points at %Nope, and no node the scene owns has that unique name' &&
+        \\printf '[gd_scene format=3]\n\n[node name="A" type="Node3D"]\n\n[node name="Box" type="MeshInstance3D" parent="."]\nposition = Vector3(1, 2, 3)\nscale = Vector3(2, 2, 2)\n' > f.tscn && printf 'extends Node3D\n' > fresh.gd &&
+        \\out=$("$cli" scene ext add f.tscn --type Script --path res://fresh.gd --project-root . --json) &&
+        \\echo "$out" | grep -q 'wrote res://fresh.gd.uid' && ! echo "$out" | grep -q 'node Box:' &&
+        \\grep -q '^position = Vector3(1, 2, 3)$' f.tscn && grep -q '^scale = Vector3(2, 2, 2)$' f.tscn && ! grep -q '^transform' f.tscn &&
+        \\cp f.tscn fn.tscn && out=$("$cli" scene normalize fn.tscn --project-root . --json) && echo "$out" | grep -q 'node Box: wrote position and scale as the one transform line' &&
+        \\grep -q '^transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, 1, 2, 3)$' fn.tscn && ! grep -q '^position' fn.tscn &&
+        \\printf '\n[node name="Lamp" type="Node3D" parent="."]\nposition = Vector3(5, 0, 0)\n' >> f.tscn &&
+        \\out=$("$cli" scene set-property f.tscn --node /root/A/Box --property visible --value false --project-root . --json) && ! echo "$out" | grep -q 'transform line' &&
+        \\out=$("$cli" scene set-property f.tscn --node /root/A/Box --property scale --value 'Vector3(3, 3, 3)' --project-root . --json) &&
+        \\echo "$out" | grep -q 'node Box: wrote position and scale as the one transform line' && ! echo "$out" | grep -q 'node Lamp' &&
+        \\grep -q '^transform = Transform3D(3, 0, 0, 0, 3, 0, 0, 0, 3, 1, 2, 3)$' f.tscn && grep -q '^position = Vector3(5, 0, 0)$' f.tscn && test "$(grep -c '^transform' f.tscn)" = 1 &&
+        \\printf '[gd_scene format=3]\n\n[node name="Part" type="Node3D"]\n\n[node name="Arm" type="Node3D" parent="."]\nposition = Vector3(0, 1, 0)\n' > fpart.tscn &&
+        \\"$cli" scene instance add f.tscn --parent /root/A --name P --scene res://fpart.tscn --project-root . --json >/dev/null && cp f.tscn fe.tscn &&
+        \\out=$("$cli" scene set-property f.tscn --node /root/A/P/Arm --property scale --value 'Vector3(2, 2, 2)' --no-editable --project-root . --json) &&
+        \\echo "$out" | grep -q 'no-editable left the instance unmarked' && echo "$out" | grep -q '"written_as":"transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 1, 0)"' && ! grep -q '^\[editable' f.tscn &&
+        \\"$cli" scene apply fe.tscn --project-root . --intent-json '{"steps":[{"recipe":"node_set","path":"/root/A/P/Arm","property":"visible","value":false,"editable":false}]}' --json | grep -q '"ok":true' && ! grep -q '^\[editable' fe.tscn && grep -q '^visible = false$' fe.tscn &&
+        \\"$cli" scene apply fe.tscn --project-root . --intent-json '{"steps":[{"recipe":"instance_override","path":"/root/A/P","child":"Arm","property":"visible","value":true}]}' --json | grep -q '"ok":true' && grep -q '^\[editable path="P"\]$' fe.tscn &&
+        \\"$cli" help project run | grep -q 'Sent only when they have something to say' && "$cli" scene recipes --json | grep -q 'editable: false leaves it unmarked' &&
+        \\"$cli" help scene set-property | grep -q 'written as the one transform line the node stores' && "$cli" help scene normalize | grep -q 'the fix for a property_not_stored warning' &&
+        \\"$cli" scene set-property fn.tscn --node /root/A/Box --properties '{"position":"Vector3(0, 2, 4)","rotation_degrees":"Vector3(-10, 0, 0)"}' --project-root . --dry-run --json > sp.json && grep -q '"properties":\[{"property":"position","value":"Vector3(0, 2, 4)","stored_in":"transform"},{"property":"rotation_degrees"' sp.json && ! grep -q '"unchanged"' sp.json && grep -q 'would update 2 scene properties' sp.json && grep -q '"preview_sections":\["\[node name=\\"Box\\"' sp.json && grep -q 'node Box: would write position and rotation_degrees as the one transform line' sp.json &&
+        \\out=$("$cli" scene set-property fn.tscn --node /root/A/Box --properties '{"scale":"Vector3(2, 2, 2)","visible":false}' --project-root . --dry-run --json) && echo "$out" | grep -q '"unchanged":\["scale"\]' && echo "$out" | grep -q 'scale is what node Box already had' && echo "$out" | grep -q '(scale changed nothing)' && echo "$out" | grep -q '"stored_in":"transform"' && echo "$out" | grep -q '{"property":"visible","value":"false","written":"false"}' &&
+        \\"$cli" help scene set-property | grep -q 'Do everything short of writing the file' &&
+        \\printf '[gd_scene format=3]\n\n[ext_resource type="Script" path="res://holder.gd" id="1"]\n\n[node name="R" type="Node"]\n\n[node name="Holder" type="Node" parent="." node_paths=PackedStringArray("target")]\nscript = ExtResource("1")\ntarget = NodePath("Box/Nope")\n\n[node name="Box" type="Node" parent="Holder"]\n\n[node name="Only" type="Button" parent="Holder/Box"]\n\n[node name="Other" type="Node" parent="Holder/Box"]\n' > sug.tscn &&
+        \\("$cli" scene validate sug.tscn --project-root . --json > sug.json || true) &&
+        \\grep -q 'node_reference_target_missing' sug.json && grep -q "of those, Only fits the declared type Button" sug.json && grep -q "scene set-property sug.tscn --node-name Holder --property target --value 'NodePath(.\"Box/Only.\")'" sug.json &&
+        \\cp f.tscn fs.tscn && GODOT_CLI_SESSION=smoke "$cli" scene retarget-ext fs.tscn --from res://fresh.gd --to res://holder.gd --project-root . --json | grep -q 'first change to this scene in this session' && test -f .godot/godot-cli/session/fs.tscn &&
+        \\out=$("$cli" scene retarget-ext f.tscn --from res://fresh.gd --to res://other.gd --project-root . --dry-run --json) && echo "$out" | grep -q '"dry_run":true' && echo "$out" | grep -q 'would retarget 1 ext_resource' && echo "$out" | grep -q '"preview_sections":\["\[ext_resource type=\\"Script\\"' && grep -q 'res://fresh.gd' f.tscn &&
+        \\"$cli" project validate --project-root . --json | grep -q "scene set-property [a-z]*\.tscn --node-name [A-Za-z]* --property [a-z_]* --value 'NodePath" &&
+        \\out=$("$cli" scene set-property --node-name A --property visible --value false --project-root . --json || true) && echo "$out" | grep -q '"kind":"usage"' && echo "$out" | grep -q '"field":"file"' && echo "$out" | grep -q '<file> is missing' &&
+        \\printf '[gd_scene format=3]\n\n[node name="A" type="Node3D"]\nposition = Vector3(1, 0, 0)\n' > fp.tscn && "$cli" scene validate fp.tscn --project-root . --json | grep -q 'scene normalize fp.tscn rewrites the line' && ! "$cli" project validate --project-root . --json | grep -q 'this scene>' &&
+        \\out=$("$cli" project validate --project-root . --json || true) && echo "$out" | grep -q '"scene_issues":\[{' && echo "$out" | grep -q '"kind":"node_reference_target_missing"' &&
+        \\echo "$out" | grep -q 'The nodes at the place it stops are: ' && echo "$out" | grep -q 'warning(s), which do not fail the check' && echo "$out" | grep -q '"scene_error_count":[1-9]' && echo "$out" | grep -q ',"error_count":[1-9]' && echo "$out" | grep -q '"file_error_count":0' && echo "$out" | grep -q '"ok":false' && echo "$out" | grep -q 'each is in scene_issues with its file and line' &&
+        \\out=$("$cli" project validate --project-root . --no-scenes --json || true) && ! echo "$out" | grep -q '"scene_issues"' && echo "$out" | grep -q 'scenes were not validated' &&
+        \\test "$(cat fresh.gd.uid)" = "$(grep 'fresh.gd' f.tscn | grep -o 'uid://[a-z0-9]*')" &&
+        \\out=$("$cli" scene set-property t.tscn --node /root/Root/Holder --property good --value 'NodePath("../Scor")' --project-root . --json) &&
+        \\echo "$out" | grep -q 'good on node Holder points at ../Scor, and there is no node there' &&
+        \\! echo "$out" | grep -q 'gone on node Holder' &&
+        \\out=$("$cli" scene set-property t.tscn --node /root/Root/Holder --property good --value 'NodePath("../Panel")' --project-root . --json) &&
+        \\echo "$out" | grep -q 'good on node Holder points at ../Panel, which is a Control, but the script declares good as Label' &&
+        \\out=$("$cli" scene set-property t.tscn --node /root/Root/Holder --property good --value 'NodePath("../Score")' --project-root . --json) &&
+        \\! echo "$out" | grep -q 'points at' &&
+        \\"$cli" scene validate "$OLDPWD/test_fixtures/node_refs/listed.tscn" --project-root . --json | grep -q '"error_count":0'
     });
     node_refs_smoke.setCwd(b.path("."));
     node_refs_smoke.step.dependOn(b.getInstallStep());
@@ -282,6 +333,8 @@ pub fn build(b: *std.Build) void {
 
     // A value set on a node inside an instance has to be written as an
     // override, which carries no type: with one, Godot adds a second node.
+    // An override's names and values are checked against the class and
+    // script of the node it changes.
     const instance_override_smoke = b.addSystemCommand(&.{
         "bash", "-ec",
         \\dir=$(mktemp -d /tmp/godot_cli_instance_override_XXXXXX) &&
@@ -301,11 +354,131 @@ pub fn build(b: *std.Build) void {
         \\test "$(echo "$out" | grep -o '"kind":"instance_child_missing"' | wc -l | tr -d ' ')" = 1 &&
         \\"$cli" scene normalize redeclared.tscn --project-root . --json | grep -q 'rewrote the section for /root/Main/HUD/Bar/Label as an override' &&
         \\grep -q '^\[node name="Label" parent="HUD/Bar" index="1" unique_id=22\]$' redeclared.tscn &&
-        \\! grep -q 'type="Label"\|type="HBoxContainer"' redeclared.tscn
+        \\! grep -q 'type="Label"\|type="HBoxContainer"' redeclared.tscn &&
+        \\cp "$OLDPWD/test_fixtures/instance_override/main.tscn" add.tscn &&
+        \\out=$("$cli" scene node add add.tscn --parent /root/Main/HUD/Bar --name Extra --type Label --project-root . --json) &&
+        \\echo "$out" | grep -q '"inside_instance":true' && echo "$out" | grep -q '"marked_editable":true' &&
+        \\echo "$out" | grep -q 'the scene gains \[editable path=\\"HUD\\"\]' &&
+        \\grep -q '^\[node name="Extra" type="Label" parent="HUD/Bar" parent_id_path=PackedInt32Array(200, 20) index="2" unique_id=[0-9]*\]$' add.tscn &&
+        \\"$cli" scene node add add.tscn --parent /root/Main/HUD/Bar/Extra --name Inner --type Control --project-root . --json >/dev/null &&
+        \\grep -q '^\[node name="Inner" type="Control" parent="HUD/Bar/Extra" unique_id=[0-9]*\]$' add.tscn &&
+        \\"$cli" scene apply add.tscn --project-root . --patch-json '{"ops":[{"op":"node_add","parent":"/root/Main/HUD/Bar","name":"First","type":"Label","index":0},{"op":"instance_add","parent":"/root/Main/HUD/Slot/Icon/Frame","name":"Pip","scene":"res://icon.tscn"}]}' --json >/dev/null &&
+        \\grep -q '^\[node name="First" type="Label" parent="HUD/Bar" parent_id_path=PackedInt32Array(200, 20) index="0" unique_id=[0-9]*\]$' add.tscn &&
+        \\grep -q '^\[node name="Extra" type="Label" parent="HUD/Bar" parent_id_path=PackedInt32Array(200, 20) index="3" ' add.tscn &&
+        \\grep -q '^\[node name="Pip" parent="HUD/Slot/Icon/Frame" parent_id_path=PackedInt32Array(200, 30, 2) index="1" unique_id=[0-9]* instance=ExtResource' add.tscn &&
+        \\test "$(grep -n 'name="First"' add.tscn | cut -d: -f1)" -lt "$(grep -n 'name="Extra"' add.tscn | cut -d: -f1)" &&
+        \\test "$(grep -n 'name="Inner"' add.tscn | cut -d: -f1)" -lt "$(grep -n 'name="Pip"' add.tscn | cut -d: -f1)" &&
+        \\grep -q '^\[editable path="HUD/Slot/Icon"\]$' add.tscn &&
+        \\"$cli" scene validate add.tscn --project-root . --json | grep -q '"error_count":0' &&
+        \\out=$("$cli" scene node add add.tscn --parent /root/Main/HUD/Bar --name Label --type Label --project-root . --json) || true
+        \\echo "$out" | grep -q '"kind":"duplicate_node_name"' && echo "$out" | grep -q 'res://hud.tscn already has a node named Label' &&
+        \\out=$("$cli" scene node add add.tscn --parent /root/Main/HUD --name Bar --type Label --project-root . --json) || true
+        \\echo "$out" | grep -q '"kind":"duplicate_node_name"' &&
+        \\out=$("$cli" scene node add add.tscn --parent /root/Main/HUD/Nope --name X --type Label --project-root . --json) || true
+        \\echo "$out" | grep -q '"kind":"parent_not_found"' && echo "$out" | grep -q 'Bar/Label' &&
+        \\cp "$OLDPWD/test_fixtures/instance_override/main.tscn" ov.tscn &&
+        \\"$cli" scene set-property ov.tscn --node /root/Main/HUD/Bar/Label --property txt --value '"x"' --project-root . --json | grep -q 'Label sets txt, which Label does not have and no script adds.*Did you mean text?' &&
+        \\"$cli" scene set-property ov.tscn --node /root/Main/HUD/Slot --property plian --value 'NodePath("Icon")' --project-root . --json | grep -q 'Slot sets plian, which neither Control nor res://reader.gd declares.*Did you mean plain?' &&
+        \\! "$cli" scene set-property ov.tscn --node /root/Main/HUD/Slot --property plain --value 'NodePath("Icon")' --project-root . --json | grep -q 'Slot sets plain' &&
+        \\"$cli" scene set-property ov.tscn --node /root/Main/HUD/Slot/Icon --property bogus --value 1 --project-root . --json | grep -q 'Icon sets bogus, which Control does not have and no script adds' &&
+        \\"$cli" scene set-property ov.tscn --node /root/Main/HUD/Bar/Title --property text --value 5 --project-root . --json >/dev/null &&
+        \\out=$("$cli" scene validate ov.tscn --project-root . --json) || true
+        \\test "$(echo "$out" | grep -o '"kind":"unknown_property"' | wc -l | tr -d ' ')" = 3 &&
+        \\test "$(echo "$out" | grep -o '"kind":"property_type_mismatch"' | wc -l | tr -d ' ')" = 1 &&
+        \\echo "$out" | grep -q 'Label.text is String, and this value is integer'
     });
     instance_override_smoke.setCwd(b.path("."));
     instance_override_smoke.step.dependOn(b.getInstallStep());
     test_step.dependOn(&instance_override_smoke.step);
+
+    // An instanced model has no .tscn: its nodes are read from the scene
+    // Godot's import made, so an override gets its place and id, a new node
+    // under one of them gets the path of ids, and a wrong name is refused.
+    const imported_model_smoke = b.addSystemCommand(&.{
+        "bash", "-ec",
+        \\dir=$(mktemp -d /tmp/godot_cli_imported_model_XXXXXX) &&
+        \\trap 'rm -rf "$dir"' EXIT &&
+        \\cp -R test_fixtures/imported_model/. "$dir"/ &&
+        \\cd "$dir" && cli="$OLDPWD/zig-out/bin/godot-cli" &&
+        \\"$cli" scene apply main.tscn --project-root . --patch-json '{"ops":[{"op":"instance_add","parent":"/root/Main","name":"Rig","scene":"res://models/rig.gltf"}]}' --json >/dev/null &&
+        \\grep -q '^\[ext_resource type="PackedScene" uid="uid://cdtgvnrlo50a7" path="res://models/rig.gltf" id=' main.tscn &&
+        \\inst=$(grep -o 'name="Rig" parent="." unique_id=[0-9]*' main.tscn | grep -o '[0-9]*$') &&
+        \\out=$("$cli" scene set-property main.tscn --node /root/Main/Rig/Body/Arm --property visible --value false --project-root . --json) &&
+        \\echo "$out" | grep -q '"instance_override":true' &&
+        \\grep -q "^\[node name=\"Arm\" parent=\"Rig/Body\" parent_id_path=PackedInt32Array($inst, 2081498697) index=\"0\" unique_id=982710050\]$" main.tscn &&
+        \\out=$("$cli" scene node add main.tscn --parent /root/Main/Rig/Body/Arm --name Grip --type Node3D --project-root . --json) &&
+        \\echo "$out" | grep -q '"inside_instance":true' &&
+        \\grep -q '^\[node name="Grip" type="Node3D" parent="Rig/Body/Arm" index="1" unique_id=[0-9]*\]$' main.tscn &&
+        \\"$cli" scene node add main.tscn --parent /root/Main/Rig/Tail --name Tip --type Node3D --project-root . --json >/dev/null &&
+        \\grep -q "^\[node name=\"Tip\" type=\"Node3D\" parent=\"Rig/Tail\" parent_id_path=PackedInt32Array($inst, 1557304543) index=\"0\" unique_id=[0-9]*\]$" main.tscn &&
+        \\grep -q '^\[editable path="Rig"\]$' main.tscn &&
+        \\"$cli" scene describe main.tscn --project-root . --json | grep -q '"instance_path":"res://models/rig.gltf","type":"Node3D"' &&
+        \\"$cli" scene validate main.tscn --project-root . --json | grep -q '"error_count":0' &&
+        \\out=$("$cli" scene set-property main.tscn --node /root/Main/Rig/Body/Arm --property visibel --value false --project-root . --dry-run --json) &&
+        \\echo "$out" | grep -q 'Arm sets visibel, which Node3D does not have and no script adds' && echo "$out" | grep -q 'Did you mean visible?' &&
+        \\out=$("$cli" scene set-property main.tscn --node /root/Main/Rig/Body/Arm --property scale --value 'Vector3(2, 2, 2)' --project-root . --dry-run --json) &&
+        \\echo "$out" | grep -q '"written_as":"transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 1, 0)"' && ! echo "$out" | grep -q 'never saved' &&
+        \\out=$("$cli" scene set-property main.tscn --node /root/Main/Rig/Body/Leg --property visible --value false --project-root . --json) || true
+        \\echo "$out" | grep -q '"kind":"child_not_in_instance"' && echo "$out" | grep -q 'Body/Arm/Hand' &&
+        \\out=$("$cli" scene node add main.tscn --parent /root/Main/Rig/Body/Arm --name Hand --type Node3D --project-root . --json) || true
+        \\echo "$out" | grep -q '"kind":"duplicate_node_name"' &&
+        \\"$cli" scene apply main.tscn --project-root . --patch-json '{"ops":[{"op":"instance_add","parent":"/root/Main","name":"Plain","scene":"res://plain_rig.scn"},{"op":"node_set","path":"/root/Main/Plain/Tail","property":"visible","value":"false"}]}' --json >/dev/null &&
+        \\grep -q '^\[node name="Tail" parent="Plain" index="1" unique_id=1557304543\]$' main.tscn &&
+        \\"$cli" scene apply main.tscn --project-root . --patch-json '{"ops":[{"op":"instance_add","parent":"/root/Main","name":"Chain","scene":"res://models/chain.gltf"}]}' --json >/dev/null &&
+        \\"$cli" scene set-property main.tscn --node /root/Main/Chain/Link_000/Link_001/Link_002 --property visible --value false --project-root . --json >/dev/null &&
+        \\grep -q '^\[node name="Link_002" parent="Chain/Link_000/Link_001" parent_id_path=PackedInt32Array([0-9]*, 393643123) index="0" unique_id=905970706\]$' main.tscn &&
+        \\rm -rf .godot && "$cli" scene set-property main.tscn --node /root/Main/Rig/Tail --property visible --value false --project-root . --json | grep -q 'run project import'
+    });
+    imported_model_smoke.setCwd(b.path("."));
+    imported_model_smoke.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&imported_model_smoke.step);
+
+    // The smaller repairs: describe marks a redeclared node, one autoload
+    // comes out by name, project validate follows a renamed scene and notes
+    // an import file left behind by a hand move, and the id cache follows a
+    // move and forgets a file that is gone.
+    const repairs_smoke = b.addSystemCommand(&.{
+        "bash", "-ec",
+        \\dir=$(mktemp -d /tmp/godot_cli_repairs_XXXXXX) &&
+        \\trap 'rm -rf "$dir"' EXIT &&
+        \\cli="$PWD/zig-out/bin/godot-cli" && fixtures="$PWD/test_fixtures" &&
+        \\out=$("$cli" scene describe "$fixtures/instance_override/redeclared.tscn" --project-root "$fixtures/instance_override" --json) &&
+        \\echo "$out" | grep -q '"redeclared_count":2' && echo "$out" | grep -q '"redeclared":true,"redeclares":"HUD/Bar/Label"' &&
+        \\echo "$out" | grep -q 'scene normalize rewrites them as overrides' &&
+        \\mkdir "$dir/auto" && cp "$fixtures"/autoload_project/* "$dir/auto/" && cd "$dir/auto" &&
+        \\"$cli" project autoload apply --project-root . --intent-json '{"autoloads":[{"name":"Other","path":"res://main.gd"},{"name":"Third","path":"res://main.gd"}]}' --json >/dev/null &&
+        \\out=$("$cli" project autoload remove Other Nope --project-root . --json) &&
+        \\echo "$out" | grep -q '"removed":\["Other"\],"not_present":\["Nope"\]' &&
+        \\grep -q '^GameState=' project.godot && grep -q '^Third=' project.godot && ! grep -q '^Other=' project.godot &&
+        \\! "$cli" project autoload remove Nope --project-root . --json >/dev/null &&
+        \\"$cli" project autoload remove Third --project-root . --dry-run --json | grep -q 'would remove 1 autoload' && grep -q '^Third=' project.godot &&
+        \\"$cli" project autoload apply --project-root . --intent-json '{"remove":["Third","GameState"]}' --json | grep -q '"removed_names":\["Third","GameState"\]' &&
+        \\! grep -q '^\[autoload\]' project.godot &&
+        \\mkdir "$dir/ren" && cp -R "$fixtures"/renamed_scene/. "$dir/ren/" && cd "$dir/ren" &&
+        \\printf 'extends Node\nconst Level = preload("res://levels/first.tscn")\n' > loader.gd &&
+        \\out=$("$cli" project validate --project-root . --json) || true
+        \\echo "$out" | grep -q '"file":"loader.gd","line":2,"missing":"res://levels/first.tscn","found_at":"res://stages/opening.tscn","found_by":"scene_uid"' &&
+        \\echo "$out" | grep -q '"kind":"stale_import_source","file":"art/moved.png.import","line":10,"source_file":"res://sprites/moved.png"' &&
+        \\test "$(echo "$out" | grep -o '"kind":"stale_import_source"' | wc -l | tr -d ' ')" = 1 &&
+        \\echo "$out" | grep -q '1 .import file(s) name a source that has moved' &&
+        \\if command -v git >/dev/null; then (mkdir "$dir/gitren" && cd "$dir/gitren" && "$cli" project new --project-root . --name Gr --no-vcs --json >/dev/null && mkdir ui screens &&
+        \\for n in menu shop hud; do printf '[gd_scene format=3]\n\n[node name="%s" type="Control"]\n' "$n" > "ui/$n.tscn"; done &&
+        \\printf 'extends Node\nconst Menu = preload("res://ui/menu.tscn")\nconst Shop = preload("res://ui/shop.tscn")\nconst Hud = preload("res://ui/hud.tscn")\n' > main.gd &&
+        \\git init -q . && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm one &&
+        \\git mv ui/menu.tscn screens/main_menu.tscn && git -c user.name=t -c user.email=t@example.com commit -qm two &&
+        \\git mv ui/shop.tscn screens/store.tscn && mv ui/hud.tscn screens/overlay.tscn &&
+        \\gout=$("$cli" project validate --project-root . --json || true) &&
+        \\echo "$gout" | grep -q '"missing":"res://ui/menu.tscn","found_at":"res://screens/main_menu.tscn","found_by":"git"' &&
+        \\echo "$gout" | grep -q '"missing":"res://ui/shop.tscn","found_at":"res://screens/store.tscn","found_by":"git"' &&
+        \\echo "$gout" | grep -q '"missing":"res://ui/hud.tscn","found_at":"res://screens/overlay.tscn","found_by":"git"'); fi &&
+        \\mkdir -p .godot && printf '{"version":1,"referrers":{"res://menu.tscn":{"res://art/still.png":"1_a","res://gone.png":"2_b"},"res://old.tscn":{"res://art/still.png":"1_c"}}}' > .godot/scene_id_cache.json &&
+        \\"$cli" project move --project-root . --from art/still.png --to art/kept.png --json >/dev/null &&
+        \\grep -q '"res://art/kept.png": "1_a"' .godot/scene_id_cache.json &&
+        \\! grep -q 'gone.png\|old.tscn\|still.png' .godot/scene_id_cache.json
+    });
+    repairs_smoke.setCwd(b.path("."));
+    repairs_smoke.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&repairs_smoke.step);
 
     const node_list_smoke = b.addSystemCommand(&.{
         "bash", "-ec",
@@ -906,12 +1079,13 @@ pub fn build(b: *std.Build) void {
         \\echo "$out" | grep -q '"section_text":"\[node name=\\"Probe\\" type=\\"MeshInstance3D\\" parent=\\".\\" unique_id=[0-9]*\]\\nvisible = false\\n"' &&
         \\cmp -s "$t/main.tscn" "$t/before.tscn" &&
         \\./zig-out/bin/godot-cli scene node add "$t/main.tscn" --parent /root/Main --name Probe --type MeshInstance3D --properties '{"position":"Vector3(6, 0, 0)"}' --project-root "$t" --json >/dev/null &&
-        \\./zig-out/bin/godot-cli scene validate "$t/main.tscn" --project-root "$t" --json | grep -q '"kind":"property_not_stored"' &&
+        \\grep -q '^transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0, 0)$' "$t/main.tscn" &&
+        \\! ./zig-out/bin/godot-cli scene validate "$t/main.tscn" --project-root "$t" --json | grep -q '"kind":"property_not_stored"' &&
         \\./zig-out/bin/godot-cli scene new --output "$t/hud.tscn" --root-name HUD --root-type Control --json >/dev/null &&
         \\./zig-out/bin/godot-cli scene instance add "$t/main.tscn" --parent /root/Main --name HUD --scene res://hud.tscn --project-root "$t" --json >/dev/null &&
         \\out=$(./zig-out/bin/godot-cli scene diff "$t/before.tscn" "$t/main.tscn" --properties --project-root "$t" --json) &&
         \\echo "$out" | grep -q '"section":"ext_resource","path":"res://hud.tscn"' &&
-        \\echo "$out" | grep -q '"type_b":"Control"' && echo "$out" | grep -q '"property":"position"' &&
+        \\echo "$out" | grep -q '"type_b":"Control"' && echo "$out" | grep -q '"property":"transform"' &&
         \\cp "$t/main.tscn" "$t/pre.tscn" &&
         \\./zig-out/bin/godot-cli scene node add "$t/main.tscn" --parent /root/Main --name Snap --type Node3D --project-root "$t" --snapshot "$t/.godot/before.tscn" --json >/dev/null &&
         \\cmp -s "$t/pre.tscn" "$t/.godot/before.tscn" &&
@@ -968,10 +1142,13 @@ pub fn build(b: *std.Build) void {
         \\out=$(./zig-out/bin/godot-cli project export build --project-root "$t/p" --all --preset Android --json || true) &&
         \\echo "$out" | grep -q '"field":"preset"' &&
         \\./zig-out/bin/godot-cli scene new --output "$t/p/level.tscn" --root-name Level --root-type Node3D --json >/dev/null &&
-        \\./zig-out/bin/godot-cli scene node add "$t/p/level.tscn" --parent /root/Level --name Box --type MeshInstance3D --properties '{"position":"Vector3(1, 2, 3)"}' --dry-run --json | grep -q 'Box: MeshInstance3D.position is never saved' &&
-        \\./zig-out/bin/godot-cli scene node add "$t/p/level.tscn" --parent /root/Level --name Box --type MeshInstance3D --properties '{"position":"Vector3(1, 2, 3)"}' --json | grep -q 'Box: MeshInstance3D.position is never saved' &&
+        \\./zig-out/bin/godot-cli scene node add "$t/p/level.tscn" --parent /root/Level --name Box --type MeshInstance3D --properties '{"position":"Vector3(1, 2, 3)"}' --dry-run --json | grep -q 'node Box: would write position as the one transform line' &&
+        \\./zig-out/bin/godot-cli scene node add "$t/p/level.tscn" --parent /root/Level --name Box --type MeshInstance3D --properties '{"position":"Vector3(1, 2, 3)"}' --json | grep -q 'node Box: wrote position as the one transform line' &&
         \\out=$(./zig-out/bin/godot-cli scene set-property "$t/p/level.tscn" --node /root/Level/Box --property visible --value false --json) && ! echo "$out" | grep -q 'never saved' &&
-        \\./zig-out/bin/godot-cli scene apply "$t/p/level.tscn" --patch-json '{"ops":[{"op":"node_set","path":"/root/Level/Box","property":"scale","value":"Vector3(2, 2, 2)"}]}' --json | grep -q 'Box: MeshInstance3D.scale is never saved' &&
+        \\./zig-out/bin/godot-cli scene apply "$t/p/level.tscn" --patch-json '{"ops":[{"op":"node_set","path":"/root/Level/Box","property":"scale","value":"Vector3(2, 2, 2)"}]}' --json | grep -q 'node Box: wrote scale as the one transform line' &&
+        \\grep -q '^transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, 1, 2, 3)$' "$t/p/level.tscn" && ! grep -q '^scale' "$t/p/level.tscn" &&
+        \\./zig-out/bin/godot-cli scene set-property "$t/p/level.tscn" --node /root/Level/Box --property position --value 'Vector3(0, 0, 9)' --dry-run --json | grep -q '"written_as":"transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 9)"' &&
+        \\./zig-out/bin/godot-cli help "scene node add" | grep -q '^godot-cli scene node add ' &&
         \\out=$(./zig-out/bin/godot-cli project input apply --project-root "$t/p" --intent-json '{"actions":[{"name":"save","events":[{"type":"key","keycode":"S","ctrl":true},{"type":"joypad_motion","axis":"left_x","axis_value":-1,"device":0}]}]}' --dry-run --json) &&
         \\echo "$out" | grep -q '"events":\["Ctrl+S (physical)","joypad left_x -1.0 (device 0)"\]' && ! grep -q 'save=' "$t/p/project.godot" &&
         \\./zig-out/bin/godot-cli project input apply --project-root "$t/p" --intent-json '{"actions":[{"name":"fire","events":[{"type":"mouse_button","button":"left"}]}]}' --json >/dev/null &&
@@ -1093,7 +1270,96 @@ pub fn build(b: *std.Build) void {
         \\echo "$out" | grep -q '"error_count":0' &&
         \\grep -q 'autoload fixture physics_frames=24' test_fixtures/autoload_project/.godot/godot-cli/godot.log &&
         \\grep -q 'autoload fixture play pressed' test_fixtures/autoload_project/.godot/godot-cli/godot.log &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root test_fixtures/autoload_project --godot "$GODOT" --frames 12 --headless --no-import --read /root/Main:_physics_frames@5 --read /root/GameState:score --read /root/Main --expect '/root/Main:_physics_frames=12' --expect '/root/GameState:score>6' --json) &&
+        \\echo "$out" | grep -q '"property":"_physics_frames","frame":5,"status":"ok","value":"5","type":"int"' &&
+        \\echo "$out" | grep -q '"class":"Control","script":"res://main.gd","children":\["Play"\]' &&
+        \\echo "$out" | grep -q '"expectations_failed":0' && echo "$out" | grep -q '"ok":true' &&
+        \\! echo "$out" | grep -q 'godot-cli: read' &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root test_fixtures/autoload_project --godot "$GODOT" --frames 12 --headless --no-import --expect '/root/GameState:score=8' --expect '/root/Main/Gone:text=x' --expect '/root/Main=absent' --expect '/root/Main:get_child_count=1' --json || true) &&
+        \\echo "$out" | grep -q '"ok":false' && echo "$out" | grep -q '"expectations_failed":4' &&
+        \\echo "$out" | grep -q '"reason":"/root/GameState:score is 7 at frame 12, expected = 8"' &&
+        \\echo "$out" | grep -q '"status":"no_node"' && echo "$out" | grep -q 'to assert that, expect /root/Main/Gone=absent' &&
+        \\echo "$out" | grep -q '"reason":"/root/Main is present at frame 12, expected absent"' &&
+        \\echo "$out" | grep -q '"status":"is_method"' && echo "$out" | grep -q 'write get_child_count() to call it' &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root test_fixtures/autoload_project --godot "$GODOT" --frames 6 --headless --no-import --expect '/root/Gone=absent' --expect '/root/GameState=present' --expect '/root/Main:get_child_count()=1' --expect '/root/Main:get_global_rect():size:x>0' --read '/root/Main:get_child()' --read '/root/Main:nope()' --json) &&
+        \\echo "$out" | grep -q '"ok":true' && echo "$out" | grep -q '"expectations_failed":0' && echo "$out" | grep -q '"error_count":0' &&
+        \\echo "$out" | grep -q '"status":"needs_arguments"' && echo "$out" | grep -q '"status":"no_method"' &&
+        \\./zig-out/bin/godot-cli project run --project-root test_fixtures/autoload_project --godot "$GODOT" --frames 3 --headless --no-import --read '/root/Main:get_child_count' --json | grep -q '"hint":"get_child_count is a method: write get_child_count() to call it"' &&
         \\rm -rf test_fixtures/autoload_project/.godot &&
+        \\t=$(mktemp -d) && cp test_fixtures/instance_override/* "$t/" &&
+        \\./zig-out/bin/godot-cli scene set-property "$t/main.tscn" --node /root/Main/HUD/Bar/Label --property text --value '"over"' --project-root "$t" --json >/dev/null &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root "$t" --godot "$GODOT" --scene res://main.tscn --frames 3 --headless --read /root/Main/HUD/Bar --expect '/root/Main/HUD/Bar/Label:text=over' --expect '/root/Main/HUD/Bar/Title:text=title' --json) &&
+        \\echo "$out" | grep -q '"children":\["Title","Label"\]' && echo "$out" | grep -q '"expectations_failed":0' &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root "$t" --godot "$GODOT" --scene res://redeclared.tscn --frames 2 --headless --no-import --json || true) &&
+        \\echo "$out" | grep -q '"validate_errors":' && echo "$out" | grep -q '"validate_kinds":\[[^]]*"instance_child_redeclared"' && echo "$out" | grep -q 'scene validate finds' &&
+        \\echo "$out" | grep -q '"validate_scenes":\[{"scene":"res://redeclared.tscn","errors":' &&
+        \\rm -rf "$t" &&
+        \\t=$(mktemp -d) && cp -R test_fixtures/imported_model/. "$t/" && rm -rf "$t/.godot" &&
+        \\./zig-out/bin/godot-cli project import --project-root "$t" --godot "$GODOT" --json | grep -q '"ok":true' &&
+        \\./zig-out/bin/godot-cli scene apply "$t/main.tscn" --project-root "$t" --patch-json '{"ops":[{"op":"instance_add","parent":"/root/Main","name":"Rig","scene":"res://models/rig.gltf"},{"op":"node_set","path":"/root/Main/Rig/Body/Arm","property":"visible","value":"false"},{"op":"node_add","parent":"/root/Main/Rig/Tail","name":"Tip","type":"Node3D"},{"op":"node_add","parent":"/root/Main/Rig/Body","name":"First","type":"Node3D","index":0}]}' --json >/dev/null &&
+        \\grep -q '^\[node name="Arm" parent="Rig/Body" parent_id_path=PackedInt32Array([0-9]*, [0-9]*) index="1" unique_id=[0-9]*\]$' "$t/main.tscn" &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root "$t" --godot "$GODOT" --scene res://main.tscn --frames 3 --headless --no-import --read /root/Main/Rig/Tail --read /root/Main/Rig/Body --expect '/root/Main/Rig/Body/Arm:visible=false' --json) &&
+        \\echo "$out" | grep -q '"children":\["Tip"\]' && echo "$out" | grep -q '"children":\["First","Arm"\]' && echo "$out" | grep -q '"expectations_failed":0' && echo "$out" | grep -q '"error_count":0' &&
+        \\./zig-out/bin/godot-cli scene set-property "$t/main.tscn" --node /root/Main/Rig/Tail --property scale --value 'Vector3(2, 2, 2)' --project-root "$t" --json | grep -q '"written_as":"transform = Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, ' &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root "$t" --godot "$GODOT" --scene res://main.tscn --frames 3 --headless --no-import --expect '/root/Main/Rig/Tail:global_basis:get_scale():x=2' --expect '/root/Main/Rig/Tail:get_child_count()=1' --read '/root/Main/Rig/Tail:global_basis:nope()' --json) &&
+        \\echo "$out" | grep -q '"expectations_failed":0' && echo "$out" | grep -q '"status":"no_method"' && echo "$out" | grep -q '"member":"nope"' && echo "$out" | grep -q '"error_count":0' &&
+        \\rm -rf "$t" &&
+        \\t=$(mktemp -d) && ./zig-out/bin/godot-cli project new --project-root "$t" --name Stale --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene new --output "$t/part.tscn" --root-name Part --root-type Node2D --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene new --output "$t/main.tscn" --root-name Main --root-type Node2D --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene instance add "$t/main.tscn" --parent /root/Main --name Part --scene res://part.tscn --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli project import --project-root "$t" --godot "$GODOT" --json | grep -q '"ok":true' &&
+        \\mkdir "$t/parts" && mv "$t/part.tscn" "$t/parts/part.tscn" &&
+        \\./zig-out/bin/godot-cli project import --project-root "$t" --godot "$GODOT" --json | grep -q '"ok":true' &&
+        \\out=$(./zig-out/bin/godot-cli scene validate "$t/main.tscn" --project-root "$t" --json) &&
+        \\echo "$out" | grep -q '"kind":"stale_reference_path"' && echo "$out" | grep -q '"error_count":0' && echo "$out" | grep -q 'scene retarget-ext [^ ]* --from res://part.tscn --to res://parts/part.tscn' &&
+        \\out=$(./zig-out/bin/godot-cli project validate --project-root "$t" --json) &&
+        \\echo "$out" | grep -q '"stale_path":"res://part.tscn"' && echo "$out" | grep -q 'scene retarget-ext main.tscn --from res://part.tscn --to res://parts/part.tscn' && echo "$out" | grep -q '"found_at":"res://parts/part.tscn"' && echo "$out" | grep -q '"missing_files":\[\]' && echo "$out" | grep -q '"error_count":0' &&
+        \\./zig-out/bin/godot-cli project run --project-root "$t" --godot "$GODOT" --scene res://main.tscn --frames 3 --headless --no-import --expect /root/Main/Part=present --json | grep -q '"error_count":0' &&
+        \\./zig-out/bin/godot-cli scene retarget-ext "$t/main.tscn" --from res://part.tscn --to res://parts/part.tscn --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene validate "$t/main.tscn" --project-root "$t" --json | grep -q '"issues":\[\]' &&
+        \\out=$(./zig-out/bin/godot-cli project move --project-root "$t" --from res://parts/part.tscn --to res://kit/piece.tscn --json) &&
+        \\echo "$out" | grep -q '"uid_cache_updated":1' && ! echo "$out" | grep -q '"note"' &&
+        \\./zig-out/bin/godot-cli scene validate "$t/main.tscn" --project-root "$t" --json | grep -q '"issues":\[\]' &&
+        \\./zig-out/bin/godot-cli project run --project-root "$t" --godot "$GODOT" --scene res://main.tscn --frames 3 --headless --no-import --expect /root/Main/Part=present --json | grep -q '"error_count":0' &&
+        \\printf 'extends Node\n' > "$t/fresh.gd" &&
+        \\out=$(./zig-out/bin/godot-cli scene new --output "$t/fresh.tscn" --root-name Fresh --root-type Node --script res://fresh.gd --project-root "$t" --json) &&
+        \\echo "$out" | grep -q 'wrote res://fresh.gd.uid' && echo "$out" | grep -q 'added 2 uid(s) to Godot' &&
+        \\printf 'extends Node\nvar later := 1\n' > "$t/fresh.gd" &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root "$t" --godot "$GODOT" --scene res://fresh.tscn --frames 3 --headless --no-import --json) &&
+        \\echo "$out" | grep -q '"error_count":0' && echo "$out" | grep -q '"warning_count":0' && ! echo "$out" | grep -q '"warnings"' &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root "$t" --godot "$GODOT" --scene res://fresh.tscn --frames 3 --headless --json) &&
+        \\echo "$out" | grep -q '"error_count":0' && echo "$out" | grep -q '"warning_count":0' && ! echo "$out" | grep -q '"warnings"' &&
+        \\./zig-out/bin/godot-cli scene validate "$t/fresh.tscn" --project-root "$t" --json | grep -q '"issues":\[\]' &&
+        \\printf '[gd_scene format=3]\n\n[node name="Part" type="Node3D"]\ntransform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 1, 0, 0)\n\n[node name="Arm" type="MeshInstance3D" parent="."]\ntransform = Transform3D(0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 2, 0)\n\n[node name="Hand" type="Marker3D" parent="Arm"]\n' > "$t/opart.tscn" &&
+        \\./zig-out/bin/godot-cli scene new --output "$t/omain.tscn" --root-name Main --root-type Node3D --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene instance add "$t/omain.tscn" --parent /root/Main --name Part --scene res://opart.tscn --properties '{"position":"Vector3(4, 5, 6)"}' --project-root "$t" --json | grep -q 'node Part: wrote position as the one transform line a 3D node stores, on top of the placement the instanced scene gives it' &&
+        \\./zig-out/bin/godot-cli scene set-property "$t/omain.tscn" --node /root/Main/Part/Arm --property rotation_degrees --value 'Vector3(0, 30, 0)' --project-root "$t" --json | grep -q '"written_as":"transform = Transform3D(0.4330127, 0, 0.25, 0, 0.5, 0, -0.25, 0, 0.4330127, 0, 2, 0)"' &&
+        \\./zig-out/bin/godot-cli scene set-property "$t/omain.tscn" --node /root/Main/Part/Arm/Hand --property scale --value 'Vector3(3, 3, 3)' --project-root "$t" --json >/dev/null &&
+        \\test "$(grep -c '^transform' "$t/omain.tscn")" = 3 &&
+        \\sed -e 's/^transform = Transform3D(0, 0, 1, .*$/position = Vector3(4, 5, 6)/' -e 's/^transform = Transform3D(0.4330127.*$/rotation_degrees = Vector3(0, 30, 0)/' -e 's/^transform = Transform3D(3, .*$/scale = Vector3(3, 3, 3)/' "$t/omain.tscn" > "$t/ohand.tscn" &&
+        \\test "$(grep -c '^transform' "$t/ohand.tscn")" = 0 &&
+        \\./zig-out/bin/godot-cli project resave ohand.tscn --project-root "$t" --godot "$GODOT" --json | grep -q '"ok":true' &&
+        \\test "$(grep '^transform' "$t/omain.tscn")" = "$(grep '^transform' "$t/.godot/godot-cli/resave/ohand.tscn")" &&
+        \\./zig-out/bin/godot-cli scene new --output "$t/omid.tscn" --root-name Mid --root-type Node3D --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene instance add "$t/omid.tscn" --parent /root/Mid --name L --scene res://opart.tscn --properties '{"position":"Vector3(0, 0, 7)"}' --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene set-property "$t/omid.tscn" --node /root/Mid/L/Arm --property position --value 'Vector3(9, 9, 9)' --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene new --output "$t/otop.tscn" --root-name Top --root-type Node3D --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene instance add "$t/otop.tscn" --parent /root/Top --name M --scene res://omid.tscn --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene set-property "$t/otop.tscn" --node /root/Top/M/L --property scale --value 'Vector3(2, 2, 2)' --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene set-property "$t/otop.tscn" --node /root/Top/M/L/Arm --property rotation_degrees --value 'Vector3(0, 30, 0)' --project-root "$t" --json >/dev/null &&
+        \\sed -e 's/^transform = Transform3D(-8.742278e-08, .*$/scale = Vector3(2, 2, 2)/' -e 's/^transform = Transform3D(0.4330127.*$/rotation_degrees = Vector3(0, 30, 0)/' "$t/otop.tscn" > "$t/otophand.tscn" &&
+        \\test "$(grep -c '^transform' "$t/otop.tscn")" = 2 && test "$(grep -c '^transform' "$t/otophand.tscn")" = 0 &&
+        \\grep -q '^transform = Transform3D(0.4330127, 0, 0.25, 0, 0.5, 0, -0.25, 0, 0.4330127, 9, 9, 9)$' "$t/otop.tscn" &&
+        \\./zig-out/bin/godot-cli project resave otophand.tscn --project-root "$t" --godot "$GODOT" --json | grep -q '"ok":true' &&
+        \\test "$(grep '^transform' "$t/otop.tscn")" = "$(grep '^transform' "$t/.godot/godot-cli/resave/otophand.tscn")" &&
+        \\./zig-out/bin/godot-cli scene new --output "$t/onoed.tscn" --root-name NoEd --root-type Node3D --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene instance add "$t/onoed.tscn" --parent /root/NoEd --name P --scene res://opart.tscn --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene set-property "$t/onoed.tscn" --node /root/NoEd/P/Arm --property scale --value 'Vector3(3, 3, 3)' --no-editable --project-root "$t" --json | grep -q 'no-editable left the instance unmarked' &&
+        \\! grep -q '^\[editable' "$t/onoed.tscn" &&
+        \\out=$(./zig-out/bin/godot-cli project run --project-root "$t" --godot "$GODOT" --scene res://onoed.tscn --frames 3 --headless --expect '/root/NoEd/P/Arm:scale=Vector3(3, 3, 3)' --json) &&
+        \\echo "$out" | grep -q '"expectations_failed":0' && echo "$out" | grep -q '"error_count":0' &&
+        \\rm -rf "$t" &&
         \\./zig-out/bin/godot-cli project import --project-root test_fixtures/project --godot "$GODOT" --json | grep -q '"ok":true' &&
         \\./zig-out/bin/godot-cli project resave multi_ext_godot_saved.tscn --project-root test_fixtures/project --godot "$GODOT" --no-import --no-build --json | grep -q '"ok":true' &&
         \\./zig-out/bin/godot-cli scene compare-godot test_fixtures/project/multi_ext_godot_saved.tscn test_fixtures/project/.godot/godot-cli/resave/multi_ext_godot_saved.tscn --json | grep -q '"matches_godot_save":true' &&
@@ -1102,9 +1368,14 @@ pub fn build(b: *std.Build) void {
         \\t=$(mktemp -d) && ./zig-out/bin/godot-cli project new --project-root "$t" --name Resave --json >/dev/null &&
         \\./zig-out/bin/godot-cli scene new --output "$t/main.tscn" --root-name Main --root-type Node3D --project-root "$t" --json >/dev/null &&
         \\./zig-out/bin/godot-cli scene node add "$t/main.tscn" --parent /root/Main --name Lamp --type OmniLight3D --properties '{"position":"Vector3(0, 4, 0)","light_energy":2.0}' --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene node add "$t/main.tscn" --parent /root/Main --name Tilt --type Marker3D --properties '{"position":"Vector3(1, 2, 3)","rotation_degrees":"Vector3(10, 45, 20)","scale":"Vector3(2, 1, 0.5)"}' --project-root "$t" --json >/dev/null &&
+        \\./zig-out/bin/godot-cli scene node add "$t/main.tscn" --parent /root/Main --name Quarter --type Marker3D --properties '{"rotation_degrees":"Vector3(0, 90, 0)","scale":"Vector3(2, 2, 2)"}' --project-root "$t" --json >/dev/null &&
         \\./zig-out/bin/godot-cli project resave main.tscn --project-root "$t" --godot "$GODOT" --json | grep -q '"ok":true' &&
         \\grep -q '^transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0)$' "$t/.godot/godot-cli/resave/main.tscn" &&
-        \\./zig-out/bin/godot-cli scene compare-godot "$t/main.tscn" "$t/.godot/godot-cli/resave/main.tscn" --json | grep -q '"difference":"node Lamp: here only: position; the Godot save only: transform"' &&
+        \\test "$(grep -c '^transform' "$t/main.tscn")" = 3 && test "$(grep '^transform' "$t/main.tscn")" = "$(grep '^transform' "$t/.godot/godot-cli/resave/main.tscn")" &&
+        \\grep -q '^transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0)$' "$t/main.tscn" &&
+        \\sed 's/^transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0)$/position = Vector3(0, 4, 0)/' "$t/main.tscn" > "$t/.godot/hand.tscn" &&
+        \\./zig-out/bin/godot-cli scene compare-godot "$t/.godot/hand.tscn" "$t/.godot/godot-cli/resave/main.tscn" --json | grep -q '"difference":"node Lamp: here only: position; the Godot save only: transform"' &&
         \\test -z "$(cd "$t" && find . -path ./.godot -prune -o -newer main.tscn -type f ! -name '*.import' ! -name '*.uid' -print)" &&
         \\cp test_fixtures/resave/reset_on_save.tscn "$t/anim.tscn" &&
         \\./zig-out/bin/godot-cli project resave anim.tscn --project-root "$t" --godot "$GODOT" --no-import --json | grep -q '"ok":true' &&
@@ -1355,7 +1626,30 @@ pub fn build(b: *std.Build) void {
         \\! grep -q 'Script_p"' "$tmp/scenes/a.tscn" &&
         \\./zig-out/bin/godot-cli project move --project-root "$tmp" --from res://scenes/a.tscn --to res://levels/one.tscn --json | grep -q '"settings_updated":1' &&
         \\grep -q 'run/main_scene="res://levels/one.tscn"' "$tmp/project.godot" &&
-        \\./zig-out/bin/godot-cli scene validate "$tmp/levels/one.tscn" --project-root "$tmp" --json | grep -q '"error_count":0'
+        \\./zig-out/bin/godot-cli scene validate "$tmp/levels/one.tscn" --project-root "$tmp" --json | grep -q '"error_count":0' &&
+        \\printf 'extends Node\nconst One = preload("res://levels/one.tscn")\nvar backup = "res://levels/one.tscn.bak"\nfunc go():\n\treturn load(\x27res://levels/one.tscn\x27)\n' > "$tmp/scripts/go.gd" &&
+        \\./zig-out/bin/godot-cli scene new --output "$tmp/scenes/b.tscn" --root-name B --root-type Node --project-root "$tmp" >/dev/null &&
+        \\./zig-out/bin/godot-cli scene set-property "$tmp/scenes/b.tscn" --node /root/B --property editor_description --value '"res://levels/one.tscn"' --project-root "$tmp" >/dev/null &&
+        \\out=$(./zig-out/bin/godot-cli project move --project-root "$tmp" --from res://levels/one.tscn --to res://stages/first.tscn --dry-run --json) &&
+        \\echo "$out" | grep -q '"script_references_retargeted":2' && echo "$out" | grep -q '"path_strings_retargeted":1' && grep -q 'levels/one.tscn")' "$tmp/scripts/go.gd" &&
+        \\out=$(./zig-out/bin/godot-cli project move --project-root "$tmp" --from res://levels/one.tscn --to res://stages/first.tscn --json) &&
+        \\echo "$out" | grep -q '"script_references_retargeted":2' && echo "$out" | grep -q '"path_strings_retargeted":1' &&
+        \\grep -q '^const One = preload("res://stages/first.tscn")$' "$tmp/scripts/go.gd" &&
+        \\grep -q "load('res://stages/first.tscn')" "$tmp/scripts/go.gd" &&
+        \\grep -q '^var backup = "res://levels/one.tscn.bak"$' "$tmp/scripts/go.gd" &&
+        \\grep -q '^editor_description = "res://stages/first.tscn"$' "$tmp/scenes/b.tscn" &&
+        \\./zig-out/bin/godot-cli project validate --project-root "$tmp" --json | grep -q '"error_count":0' &&
+        \\mkdir -p "$tmp/pack" && printf 'extends Node\n' > "$tmp/pack/a.gd" &&
+        \\printf '[gd_scene format=3]\n\n[ext_resource type="Script" path="res://pack/a.gd" id="1_a"]\n\n[node name="A" type="Node"]\nscript = ExtResource("1_a")\n' > "$tmp/pack/a.tscn" &&
+        \\out=$(./zig-out/bin/godot-cli project move --project-root "$tmp" --from res://pack --to res://kit --json) &&
+        \\echo "$out" | grep -q '"changed_files":\[[^]]*kit/a.tscn"' && ! echo "$out" | grep -q '"changed_files":\[[^]]*pack/' &&
+        \\grep -q 'path="res://kit/a.gd"' "$tmp/kit/a.tscn" &&
+        \\printf 'extends Node\nconst A = preload("a.gd")\nconst Go = preload("../scripts/go.gd")\n' > "$tmp/kit/b.gd" &&
+        \\./zig-out/bin/godot-cli project move --project-root "$tmp" --from res://kit/a.gd --to res://kit/core/a.gd --json | grep -q '"script_references_retargeted":1' &&
+        \\grep -q '^const A = preload("res://kit/core/a.gd")$' "$tmp/kit/b.gd" && grep -q '^const Go = preload("../scripts/go.gd")$' "$tmp/kit/b.gd" &&
+        \\./zig-out/bin/godot-cli project move --project-root "$tmp" --from res://kit/b.gd --to res://tools/b.gd --json | grep -q '"script_references_retargeted":1' &&
+        \\grep -q '^const Go = preload("res://scripts/go.gd")$' "$tmp/tools/b.gd" &&
+        \\./zig-out/bin/godot-cli project validate --project-root "$tmp" --json | grep -q '"error_count":0'
     });
     project_move_smoke.setCwd(b.path("."));
     project_move_smoke.step.dependOn(b.getInstallStep());

@@ -1,59 +1,128 @@
 # Open asks
 
-Four left by the instance override fix (2026-12-04), which a session's
-report started: an override of a node inside an instance was written with a
-`type`, and Godot loaded it as a second node.
+The twelve that stood here after 0.31.1 are built and wait for a release:
+reading and asserting a value in the running game, a node added under a node
+inside an instance, the names an instance brings checked by `node add`, a
+redeclared node marked by `scene describe`, an imported model's nodes read,
+`project autoload remove`, the id cache pruned, a renamed scene followed from a
+`preload`, paths repointed in scripts, a stale `source_file` reported, every
+`--frame-at` frame returned over MCP, and node reference targets checked. The
+changelog's unreleased section carries the detail. What building them left
+is built too; one note stands:
 
-- **No node can be added under a node inside an instance** (M). `scene node
-  add --parent /root/Main/HUD/Bar` fails as `ParentNotFound` unless `Bar` has an
-  override section. The editor writes such a node with its parent's path, a
-  `parent_id_path` and an `index`.
-- **`node add` does not see the names an instance brings** (S). A new node
-  under an instance, named as one of the instance's own children, is written;
-  the next write turns it into an override of that child, with a note.
-- **`scene describe` shows a redeclared node at the real node's path** (S).
-  Trial 53 (2026-12-04) read a scene written the old way and saw one node at
-  `Panel/Rows/Title`, with nothing to say it was a second one; `scene validate`
-  is what told it. The same trial asked again for a way to read a value from
-  the running tree, which is trial 52's ask below.
-- **An imported model's nodes are not read** (M). Under an instance of a
-  `.glb`, `.gltf` or `.fbx` an override is written without `index` or ids and a
-  wrong name is not refused, since the nodes are in Godot's import cache and
-  not in a `.tscn`.
+- **A model's ids change with every import** (note, not an ask). Godot gives
+  the nodes of a `.glb` new ids each time it imports it, so the `unique_id`
+  and `parent_id_path` on an override are those of the import the write saw.
+  Godot finds the node by name when they differ, and the editor rewrites them
+  on its next save.
 
-Five, from trials 50 and 51 (2026-11-25), which each repaired a copy of the
-site's demo game after its files had been moved, renamed and deleted by hand.
-Trial 50's other three asks shipped in 0.30.0, and trial 51 confirmed them.
+Trial 54 (2026-12-09) drove all of the above on a small project: a model
+instanced with a node added under its hand and its tail hidden, a label added
+inside a nested instance, a null node reference found and fixed, a folder and
+a script moved, an autoload removed, a hand-moved texture found, and ten
+headless assertions to prove it. It finished with no hand edits. What it asked
+for is built:
 
-- **No way to remove one autoload** (S). `project autoload apply` merges by
-  name, so the trial removed its dead one with `replace_all` and an empty list,
-  which only worked because it was the only one. Wanted: `project autoload
-  remove <name>`, or a `remove` list in the intent.
-- **`.godot/scene_id_cache.json` keeps paths that are gone** (S). It is
-  godot-cli's own file, nothing prunes it, and a search of the folder for an old
-  path still finds it there.
-- **No `found_at` for a renamed scene named only by `preload`** (S). A script
-  names a path and no uid, so a rename leaves nothing to follow. Both trials
-  worked it out by reading the scene.
-- **Nothing repoints a path in a script** (M). `scene retarget-ext` covers
-  scenes and resources; a `preload` or `load` literal is edited by hand, and
-  after a hand move that was the break that stopped the game.
-- **A stale `source_file` in a `.import` file is not reported** (S). Import
-  rewrites it, so it matters only to a project run with `--no-import`.
+- `project move` now rewrites the moved files' entries in `uid_cache.bin`, and
+  a 3D node's `position`, `rotation` and `scale` are folded into `transform`
+  at the write, on an instance and a node inside one too.
 
-Three more from trial 52 (2026-11-28), which wired a script's node references
-into a scene and took two property lines out, with no hand edit and no
-workaround:
+Trial 55 (2026-12-09) repeated part of that task after the fixes, with the
+proof limited to one headless run whose own exit was the evidence. It passed
+with eleven assertions, among them `get_child_count()=2`,
+`is_visible_in_tree()=false` and `/root/LegacyAudio=absent`. Its asks are
+built: a call after a property in a read, the stale path a uid gets past, the
+note on a 3D override, and `project run` validating the scenes the run loads
+through an instance or a `preload` as well as the one it ran.
 
-- **Only the last `--frame-at` frame comes back as an image over MCP** (S).
-  The others are paths, so a before and after pair takes a second read.
-- **No way to assert a node's property during a run** (M). "The score text
-  changed" was confirmed by reading two frames. Wanted: something like
-  `--expect /root/Main/Score:text@29="Score: 1"` that fails the run.
-- **`scene validate` does not check where a node reference points** (S): that
-  the path names a node in the scene, and that its class fits the declared type.
+Trial 56 (2026-12-09) drove what came after: a folder and a script moved with
+no import allowed afterwards, a 3D node placed by `position`,
+`rotation_degrees` and `scale`, a node reference set by `%Name`, and a script
+edited between `scene new --script` and its first use. It passed with nine
+assertions in one headless run and no hand edits; the float noise it saw in a
+folded transform is fixed, `project run` now counts the log's warnings, `set-property` reports the
+`transform` a folded placement became as `written_as`, and `help` takes a
+command path quoted as one argument (the trial's shell had passed it that
+way). A write now adds the files it names to Godot's uid cache, which ends
+the two "invalid UID" warnings its no-import run logged, and the 3D recipes
+take `rotation_degrees` and `scale`.
 
-Before that, trial 47 (2026-11-15) was the first to start from a project someone
+Trial 57 (2026-12-09) drove the last of it, in a git repository with no
+import allowed: a renamed scene that only a `preload` named, found through
+git; a model instanced, turned, and its arm scaled where the model put it; a
+new scene instanced and its lid tilted where that scene put it; a marker
+placed with `place_3d` by angles and scale. It passed with eleven assertions
+in one headless run, no warnings and no hand edits. The help now says when
+`log_tail` is absent and that `scene new` makes missing folders. Its other
+three remarks are built: a write folds the placement only of the nodes it
+places, an override can leave its instance unmarked (`--no-editable`,
+`"editable": false`), and the run's help says which result fields can be
+absent.
+
+Trial 58 (2026-12-09) checked those three: a crate instanced and its lid
+tilted with `--no-editable`, the diff read for lines of nodes it had not
+touched, and one headless run with three assertions. It passed with no hand
+edits. What it asked for is built: `project validate` runs `scene validate`
+on every scene, a broken node reference lists the nodes where its path stops,
+`property_not_stored` names `scene normalize`, and the help of `project run`
+and `scene set-property` says what it had to find out by trying.
+
+Trial 59 (2026-12-09) started from the broken project with one instruction:
+find everything with one command and fix it from the messages alone. `project
+validate` named all three problems, each was fixed from its message, and a
+headless run with three assertions passed. Its remarks are built: the help of
+`scene normalize` and `scene retarget-ext`, `dry_run` on a retarget, every
+name in a multi-property `set-property` result, and a fix command on the
+broken-reference message.
+
+Trial 60 (2026-12-09) read the help of each command a message named, ran
+its dry run and judged both against what the write then did. It passed with
+two assertions in one headless run and no hand edits, and found the help of
+`scene retarget-ext`, `scene normalize` and `scene set-property` truthful.
+Its six remarks are built: a fix command names the scene, a dry run of
+`set-property` and `retarget-ext` says "would" and returns the section text,
+the fold note names the lines it folded, `project validate`'s `error_count`
+is a total, and a multi-property `set-property` lists each value written.
+
+Trial 61 (2026-12-09) repeated trial 60's task on that build. Every fix
+command was ready to run or one substitution from it, each dry run showed
+the text the write then made, and the run passed with no hand edits. Its
+six small remarks are built: a folded property is marked `stored_in`
+`transform`, `unchanged` names a placement that moved nothing,
+`property_not_stored` names the scene, the sibling advice is given only where
+it applies, `--dry-run`'s option text says what comes back, and
+`warning_count` is always in a run's result.
+
+Trial 62 (2026-12-09) checked that round: three values set on a camera in
+one command, of which one was folded, one changed nothing and one was a line
+of its own, and the result said which was which; `warning_count: 0` answered
+for the run's warnings. It passed with three assertions and no hand edits.
+Its three findings are built: the broken-reference fix command names the
+scene, a call that leaves out its file says which argument is missing, and
+the summary and the first property's fields agree with `unchanged` and
+`stored_in`. Its three remarks on wording are built too: the broken-reference
+message says which of the nodes it lists fit the declared type, `project
+validate` counts its warnings in a message, and the fold's note says which of
+the lines it folded changed nothing.
+
+Trial 63 (2026-12-09) repeated trial 62's task over the MCP tools and
+passed the same way, with every message judged right. What it found is
+built: `scene retarget-ext` keeps the session's copy of what it writes, and
+the broken-reference fix command carries the path when one node fits.
+
+Trial 64 (2026-12-09) checked those two over the MCP tools: all three fix
+commands ran exactly as their messages gave them, and `scene diff` against
+the session's copies told what the session had changed in both scenes, the
+retargeted one included. It passed with no hand edits and found no fault in
+either. Two ideas from its report, for later:
+
+- **A fix as a tool call** (M). Messages give a shell command; over MCP the
+  caller turns it into a tool name and arguments by hand. A `fix` field with
+  both would save the translation.
+- **`scene diff` shows a retarget as one resource removed and one added**
+  (S), where the uid and id are the same and only the path changed.
+
+Earlier, trial 47 (2026-11-15) was the first to start from a project someone
 else built: Godot's own Dodge the Creeps demo, reorganised into folders,
 restyled, its Start button extracted into its own scene and a node renamed,
 with no hand edit to a scene or `project.godot`. Its six asks are closed below.
@@ -102,4 +171,5 @@ For the record, the trials' asks that have shipped, by release. The changelog ca
 - 0.27.0: trial 36's ask, `scene diff` taking `before`/`after` and `compare-godot` taking `file`/`reference`, with the old names still accepted over MCP. Trial 37's: `scene set-property` reports the text it wrote as `written`. A user session's: `project export` for export presets, which godot-cli had no way to write, then trials 38 to 40's `.gdignore`, Godot's refusal reasons, and repair of a hand-written file. Another session's: `scene node move` and `--index`, reparent warnings only for references that break, and `project input apply` in each editor's own layout. Trial 41's: `unknown_command` for a missing subcommand, Godot's own window size, and an early quit said as one. Trial 42's: `no_main_scene`, and a run summary that points at `log_tail`.
 - 0.28.0: all fourteen of trials 37 to 42's asks. `project resave` builds the scene as the editor does, so `compare-godot` catches what the editor would store differently, and names the property; `property_not_stored` and the new `unknown_method` run on every write; `compare-godot` lists what it skipped; a session keeps a "before" copy of each scene; `project run` frames a camera-less 3D scene with a temporary camera; `project export validate` checks this machine for an Android export; `project new` writes `config/features`, `config/icon`, the `.gitignore` and `.gitattributes`; `project export apply` returns each preset's changes; `project export build --all`; a credentials issue points at the credentials file; `connection` methods are checked against the receiver's scripts; input events in words; the rules say how to check an input-map change; `scene new --script`. Then the two asks that closing them raised: a write puts properties in the editor's order, from a table dumped from the editor binary, and resave applies `reset_on_save` RESET animations. Then trial 43's: export templates checked by validate, the dry-run icon, an added sub_resource's values in the diff, the `uid_not_in_cache` hint, and what `--press` proves. Sweeping Godot's demo projects for false positives found more: multi-line text corrupted by a write, ext and sub ids treated as one namespace, instance overrides' unique_ids replaced, a crash on a node parented inside an instance, and five validator false positives, all fixed.
 - 0.30.0: `missing_file` in `scene validate` and the new `project validate`, which reads every reference in a project without starting Godot. Trial 50's three: `scene validate-batch` freed the uid cache twice and crashed on any imported project, which over MCP closed the connection; `project validate` passed a scene whose path was right while the uid cache still sent its uid to a file that was gone, which Godot fails on; and it named a missing file without saying where it went, which `found_at` now does.
+- 0.31.0 and 0.31.1: a node reference listed in `node_paths` on every write, `node_reference_unlisted`, and `--remove` for a property line; then, from a session's report, an override of a node inside an instance written without a `type`, `--node` paths into an instance, and `instance_child_redeclared` and `instance_child_missing` in `scene validate`.
 - 0.29.0: trial 47's six. A `project.godot` with a multi-line string parses, and one that will not is `unparseable_file` rather than "no main scene"; `scene extract` keeps a connection on the extracted node itself, lists only script paths below it, and puts the instance back in its place; `project run --key` presses a real key, which a Button's shortcut sees; `project run --hover` shows a hover style without a click; theme constants are written as ints; `project move` takes several files or a folder. Alongside them, `scene validate` reads scripts and instanced scenes for property names, and checks theme override names against what each class offers. Then trial 48's: a click lost to a real mouse event between press and release (the run's window now ignores the desktop pointer), a stray desktop key named in the result, `add_node` with `script`, a script's float written with its `.0`, theme overrides in the editor's order, a session copy before `project move`, `frames_per_second`, and notes on an unignored `.godot/` and Godot's exit report.

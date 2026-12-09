@@ -218,7 +218,7 @@ value is vector2</pre>
         </div>
         <div>
           <h3>Then it runs the game and looks</h3>
-          <p><code>project run</code> imports the project, runs it, keeps the last frame and reads the log. It exits 1 on any <code>ERROR</code> line. It can click a button on a chosen frame or hold an input action, so an agent proves the wiring without test code in your game. Over MCP the frame comes back as an image.</p>
+          <p><code>project run</code> imports the project, runs it, keeps the last frame and reads the log. It exits 1 on any <code>ERROR</code> line. It can click a button on a chosen frame or hold an input action, so an agent proves the wiring without test code in your game, and it can assert a value in the running game, so a check needs no display. Over MCP the frame comes back as an image.</p>
           <a href="{{ base_url }}/how-to/verify-a-change/">Verify a change by running the game</a>
         </div>
       </div>

@@ -78,6 +78,91 @@ pub const Options = struct {
     frames_at: []const u32 = &.{},
     /// Lines of the log to return inline.
     log_lines: usize = 40,
+    /// Values to read from the running tree, and to check when one carries
+    /// an expectation.
+    reads: []const Read = &.{},
+};
+
+/// One value read from the running tree, and what it is expected to be when
+/// `op` is set. Asked for by a frame number, read at the end of that frame:
+/// after its `_physics_process` and `_process`, which is what the frame's
+/// picture shows.
+pub const Read = struct {
+    node_path: []const u8,
+    /// A property, or a path into one (`position:x`). Empty reads the node
+    /// itself: its class, its script and its children's names.
+    property: []const u8 = "",
+    /// Counted from 1, as a click's is; 0 is the run's last frame.
+    frame: u32 = 0,
+    /// `=`, `!=`, `<`, `<=`, `>` or `>=`; empty for a plain read.
+    op: []const u8 = "",
+    expected: []const u8 = "",
+};
+
+/// `/root/Main/Score:text`, `/root/Main/Player:position:x@30`, or a node
+/// alone, `/root/Main/HUD@5`. The frame is the digits after the last `@`.
+pub fn parseRead(text: []const u8) ?Read {
+    var target = text;
+    var frame: u32 = 0;
+    if (std.mem.lastIndexOfScalar(u8, text, '@')) |at| {
+        const digits = text[at + 1 ..];
+        if (digits.len != 0 and at != 0) {
+            if (std.fmt.parseInt(u32, digits, 10)) |n| {
+                if (n == 0) return null;
+                frame = n;
+                target = text[0..at];
+            } else |_| {}
+        }
+    }
+    const colon = std.mem.indexOfScalar(u8, target, ':') orelse target.len;
+    const node_path = target[0..colon];
+    if (node_path.len == 0) return null;
+    const property = if (colon == target.len) "" else target[colon + 1 ..];
+    if (colon != target.len and property.len == 0) return null;
+    return .{ .node_path = node_path, .property = property, .frame = frame };
+}
+
+/// `/root/Main/Score:text@29=Score: 1`, `/root/Main/Player:position:x>100`,
+/// `/root/Main:target!=null`, `/root/Main/Enemies:get_child_count()=2`, and
+/// for a node alone `/root/Legacy=absent` or `=present`. The operator is the first of `=`, `!=`, `<`,
+/// `<=`, `>`, `>=` in the text, since a node path, a property and a frame
+/// hold none of those characters; everything after it is the value.
+pub fn parseExpect(text: []const u8) ?Read {
+    const at = std.mem.indexOfAny(u8, text, "=!<>") orelse return null;
+    var op: []const u8 = text[at .. at + 1];
+    var rest = text[at + 1 ..];
+    if (rest.len != 0 and rest[0] == '=') {
+        op = if (text[at] == '=') "=" else text[at .. at + 2];
+        rest = rest[1..];
+    } else if (text[at] == '!') return null;
+    var read = parseRead(text[0..at]) orelse return null;
+    // A node alone can only be said to be there or not.
+    if (read.property.len == 0 and !(std.mem.eql(u8, op, "=") and (std.mem.eql(u8, rest, "absent") or std.mem.eql(u8, rest, "present")))) return null;
+    read.op = op;
+    read.expected = rest;
+    return read;
+}
+
+/// What the driver found for one `Read`, from its line in the log.
+pub const ReadResult = struct {
+    /// `ok`, `no_node`, `no_property`, `is_method` (a method named without
+    /// `()`), `no_method`, `needs_arguments` (a method that cannot be called
+    /// with none), `not_comparable` (a `<` or `>` on something that is not a
+    /// number), or `not_reached` when the run ended before the frame.
+    status: []const u8 = "not_reached",
+    frame: u32 = 0,
+    /// The value as Godot writes it: `"Score: 1"`, `Vector2(3, 4)`, a node's
+    /// path for a node, `null`.
+    value: []const u8 = "",
+    type: []const u8 = "",
+    /// For a node read on its own, and what a failed read stopped on.
+    class: []const u8 = "",
+    /// The property or method a read with a call in it stopped at.
+    member: []const u8 = "",
+    script: []const u8 = "",
+    children: []const []const u8 = &.{},
+    /// Whether an expectation held; false for anything but `ok`.
+    pass: bool = false,
 };
 
 pub const Click = struct {
@@ -206,6 +291,9 @@ pub const Result = struct {
     /// The last lines of the log, so a client need not read the file.
     log_tail: []const u8 = "",
     errors: []const []const u8,
+    /// The log's warning lines, each with the indented lines under it. A
+    /// warning does not fail a run.
+    warnings: []const []const u8 = &.{},
     stderr_tail: []const u8,
     duration_ms: i64,
     /// Path of the generated press script, when one was used.
@@ -215,6 +303,8 @@ pub const Result = struct {
     /// The driver's lines about keys that came from the desktop rather than
     /// the run (at most five, as it prints them).
     stray_keys: []const []const u8 = &.{},
+    /// One per `Options.reads`, in the same order.
+    reads: []const ReadResult = &.{},
 };
 
 pub const Error = error{
@@ -314,7 +404,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: std.process.Enviro
     const frames_text = allocator.print("{d}", .{options.frames}) catch return error.OutOfMemory;
 
     var script_relative: ?[]const u8 = null;
-    if (options.presses.len != 0 or options.clicks.len != 0 or options.keys.len != 0 or options.hovers.len != 0 or options.types.len != 0 or options.focuses.len != 0 or options.auto_camera) {
+    if (options.presses.len != 0 or options.clicks.len != 0 or options.keys.len != 0 or options.hovers.len != 0 or options.types.len != 0 or options.focuses.len != 0 or options.reads.len != 0 or options.auto_camera) {
         script_relative = try writeDriverScript(allocator, io, options);
         result.driver_script = std.fs.path.join(allocator, &.{ options.project_root, script_relative.? }) catch return error.OutOfMemory;
     }
@@ -335,14 +425,146 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: std.process.Enviro
     }
 
     result.errors = try errorLines(allocator, io, result.log_path);
+    result.warnings = try warningLines(allocator, io, result.log_path);
     const log_text = std.Io.Dir.cwd().readFileAlloc(io, result.log_path, allocator, .unlimited) catch "";
-    result.log_tail = try tail(allocator, log_text, options.log_lines);
+    result.reads = try readResults(allocator, log_text, options.reads.len);
+    result.log_tail = try tail(allocator, try withoutReadLines(allocator, log_text), options.log_lines);
     result.stray_keys = try strayKeyLines(allocator, log_text);
     result.duration_ms = started.durationTo(.now(io, .real)).raw.toMilliseconds();
     return result;
 }
 
 const stray_key_prefix = "godot-cli: stray key: ";
+const read_prefix = "godot-cli: read: ";
+
+/// The driver prints one JSON line per read; `i` is the read's place in
+/// `Options.reads`. A read with no line was never reached.
+fn readResults(allocator: std.mem.Allocator, log_text: []const u8, count: usize) Error![]const ReadResult {
+    const results = allocator.alloc(ReadResult, count) catch return error.OutOfMemory;
+    for (results) |*entry| entry.* = .{};
+    var it = std.mem.splitScalar(u8, log_text, '\n');
+    while (it.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (!std.mem.startsWith(u8, line, read_prefix)) continue;
+        const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, line[read_prefix.len..], .{}) catch continue;
+        if (parsed != .object) continue;
+        const object = parsed.object;
+        const index_value = object.get("i") orelse continue;
+        const index: usize = switch (index_value) {
+            .integer => |n| if (n < 0) continue else @intCast(n),
+            .float => |f| if (f < 0) continue else @intFromFloat(f),
+            else => continue,
+        };
+        if (index >= count) continue;
+        var entry: ReadResult = .{};
+        entry.status = jsonText(object, "status") orelse "ok";
+        entry.value = jsonText(object, "value") orelse "";
+        entry.type = jsonText(object, "type") orelse "";
+        entry.class = jsonText(object, "class") orelse "";
+        entry.script = jsonText(object, "script") orelse "";
+        entry.member = jsonText(object, "member") orelse "";
+        if (object.get("frame")) |frame| entry.frame = switch (frame) {
+            .integer => |n| @intCast(@max(n, 0)),
+            .float => |f| @intFromFloat(@max(f, 0)),
+            else => 0,
+        };
+        if (object.get("pass")) |pass| entry.pass = pass == .bool and pass.bool;
+        if (object.get("children")) |children| if (children == .array) {
+            var names: std.ArrayList([]const u8) = .empty;
+            for (children.array.items) |child| if (child == .string) {
+                names.append(allocator, child.string) catch return error.OutOfMemory;
+            };
+            entry.children = names.items;
+        };
+        results[index] = entry;
+    }
+    return results;
+}
+
+fn jsonText(object: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+    const value = object.get(key) orelse return null;
+    return if (value == .string) value.string else null;
+}
+
+/// The log without the driver's read lines, which the result carries as
+/// data and which would otherwise crowd the game's own lines out of the tail.
+fn withoutReadLines(allocator: std.mem.Allocator, log_text: []const u8) Error![]const u8 {
+    if (std.mem.indexOf(u8, log_text, read_prefix) == null) return log_text;
+    var out: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitScalar(u8, log_text, '\n');
+    var first = true;
+    while (it.next()) |line| {
+        if (std.mem.startsWith(u8, line, read_prefix)) continue;
+        if (!first) out.append(allocator, '\n') catch return error.OutOfMemory;
+        first = false;
+        out.appendSlice(allocator, line) catch return error.OutOfMemory;
+    }
+    return out.items;
+}
+
+test "read syntax" {
+    const plain = parseRead("/root/Main/Score:text").?;
+    try std.testing.expectEqualStrings("/root/Main/Score", plain.node_path);
+    try std.testing.expectEqualStrings("text", plain.property);
+    try std.testing.expectEqual(@as(u32, 0), plain.frame);
+    const nested = parseRead("/root/Main/Player:position:x@30").?;
+    try std.testing.expectEqualStrings("position:x", nested.property);
+    try std.testing.expectEqual(@as(u32, 30), nested.frame);
+    const node = parseRead("/root/Main/HUD@5").?;
+    try std.testing.expectEqualStrings("", node.property);
+    try std.testing.expectEqual(@as(u32, 5), node.frame);
+    try std.testing.expect(parseRead(":text") == null);
+    try std.testing.expect(parseRead("/root/Main:") == null);
+    try std.testing.expect(parseRead("/root/Main:text@0") == null);
+}
+
+test "expect syntax keeps everything after the operator, an = in the value included" {
+    const equal = parseExpect("/root/Main/Score:text@29=Score: 1").?;
+    try std.testing.expectEqualStrings("=", equal.op);
+    try std.testing.expectEqualStrings("Score: 1", equal.expected);
+    try std.testing.expectEqual(@as(u32, 29), equal.frame);
+    try std.testing.expectEqualStrings("=", parseExpect("/root/A:b==1").?.op);
+    const more = parseExpect("/root/Main/Player:position:x>100").?;
+    try std.testing.expectEqualStrings(">", more.op);
+    try std.testing.expectEqualStrings("100", more.expected);
+    try std.testing.expectEqualStrings(">=", parseExpect("/root/A:b>=1").?.op);
+    const not_null = parseExpect("/root/Main:target!=null").?;
+    try std.testing.expectEqualStrings("!=", not_null.op);
+    try std.testing.expectEqualStrings("null", not_null.expected);
+    try std.testing.expectEqualStrings("a=b", parseExpect("/root/A:text=a=b").?.expected);
+    try std.testing.expect(parseExpect("/root/A=1") == null);
+    try std.testing.expect(parseExpect("/root/A!=absent") == null);
+    const gone = parseExpect("/root/Legacy@5=absent").?;
+    try std.testing.expectEqualStrings("/root/Legacy", gone.node_path);
+    try std.testing.expectEqualStrings("", gone.property);
+    try std.testing.expectEqualStrings("absent", gone.expected);
+    try std.testing.expectEqual(@as(u32, 5), gone.frame);
+    try std.testing.expectEqualStrings("present", parseExpect("/root/Main=present").?.expected);
+    const call = parseExpect("/root/Main/Enemies:get_child_count()>=2").?;
+    try std.testing.expectEqualStrings("get_child_count()", call.property);
+    try std.testing.expectEqualStrings(">=", call.op);
+    try std.testing.expect(parseExpect("/root/A:b!1") == null);
+    try std.testing.expect(parseExpect("/root/A:b") == null);
+}
+
+test "read lines come out of the log in the order asked for, and out of the tail" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const log =
+        \\started
+        \\godot-cli: read: {"i":1,"frame":30,"status":"ok","value":"\"Score: 1\"","type":"String","pass":false}
+        \\godot-cli: read: {"i":0,"frame":5,"status":"ok","class":"Control","children":["Bar","Icon"]}
+        \\done
+    ;
+    const results = try readResults(arena, log, 3);
+    try std.testing.expectEqualStrings("Control", results[0].class);
+    try std.testing.expectEqual(@as(usize, 2), results[0].children.len);
+    try std.testing.expectEqualStrings("\"Score: 1\"", results[1].value);
+    try std.testing.expectEqual(@as(u32, 30), results[1].frame);
+    try std.testing.expectEqualStrings("not_reached", results[2].status);
+    try std.testing.expectEqualStrings("started\ndone", try withoutReadLines(arena, log));
+}
 
 fn strayKeyLines(allocator: std.mem.Allocator, log_text: []const u8) Error![]const []const u8 {
     var lines: std.ArrayList([]const u8) = .empty;
@@ -442,6 +664,16 @@ fn writeDriverScript(allocator: std.mem.Allocator, io: std.Io, options: Options)
     for (options.focuses, 0..) |entry, i| {
         w.print("{s}[\"{s}\", {d}]", .{ if (i == 0) "" else ", ", entry.node_path, entry.frame }) catch return error.OutOfMemory;
     }
+    w.writeAll("]\nconst READS := [") catch return error.OutOfMemory;
+    for (options.reads, 0..) |read, i| {
+        w.print("{s}[{d}, ", .{ if (i == 0) "" else ", ", i }) catch return error.OutOfMemory;
+        writeGdStringLiteral(w, read.node_path) catch return error.OutOfMemory;
+        w.writeAll(", ") catch return error.OutOfMemory;
+        writeGdStringLiteral(w, read.property) catch return error.OutOfMemory;
+        w.print(", {d}, \"{s}\", ", .{ if (read.frame == 0) options.frames else read.frame, read.op }) catch return error.OutOfMemory;
+        writeGdStringLiteral(w, read.expected) catch return error.OutOfMemory;
+        w.writeAll("]") catch return error.OutOfMemory;
+    }
     w.print("]\nconst KEEP_CURSOR := {s}\n", .{if (options.keep_cursor) "true" else "false"}) catch return error.OutOfMemory;
     w.print("const AUTO_CAMERA := {s}\n", .{if (options.auto_camera) "true" else "false"}) catch return error.OutOfMemory;
     // The headless display server reports no window size, which leaves the
@@ -494,6 +726,217 @@ fn writeDriverScript(allocator: std.mem.Allocator, io: std.Io, options: Options)
         \\    # relative to the scene being in the tree.
         \\    physics_frame.connect(_tick)
         \\    root.window_input.connect(_on_window_input)
+        \\    if not READS.is_empty():
+        \\        var probe := Probe.new()
+        \\        probe.name = "GodotCliProbe"
+        \\        probe.after_frame = _read_due
+        \\        probe.process_priority = 2147483647
+        \\        probe.process_mode = Node.PROCESS_MODE_ALWAYS
+        \\        root.add_child(probe)
+        \\
+        \\# A value is read at the end of its frame: after every node's
+        \\# _physics_process and _process, and after the calls those deferred,
+        \\# which is the state the frame's picture is drawn from. Nothing but a
+        \\# node processing last can be called there, so the run adds one to
+        \\# the root, outside the scene.
+        \\class Probe extends Node:
+        \\    var after_frame: Callable
+        \\    func _process(_delta: float) -> void:
+        \\        after_frame.call_deferred()
+        \\
+        \\# Godot's own text for a value, except that an object is named and
+        \\# not written out in full: a node by its path, a saved resource by
+        \\# its file, anything else by its class.
+        \\func _value_text(value, depth := 0) -> String:
+        \\    if typeof(value) == TYPE_OBJECT:
+        \\        if value == null or not is_instance_valid(value):
+        \\            return "null"
+        \\        if value is Node:
+        \\            return str(value.get_path()) if value.is_inside_tree() else "<" + value.get_class() + " outside the tree>"
+        \\        if value is Resource and value.resource_path != "":
+        \\            return value.resource_path
+        \\        return "<" + value.get_class() + ">"
+        \\    var text := ""
+        \\    if typeof(value) == TYPE_ARRAY and depth < 4:
+        \\        var parts := PackedStringArray()
+        \\        for item in value:
+        \\            parts.append(_value_text(item, depth + 1))
+        \\        text = "[" + ", ".join(parts) + "]"
+        \\    elif typeof(value) == TYPE_DICTIONARY and depth < 4:
+        \\        var parts := PackedStringArray()
+        \\        for key in value:
+        \\            parts.append(_value_text(key, depth + 1) + ": " + _value_text(value[key], depth + 1))
+        \\        text = "{" + ", ".join(parts) + "}"
+        \\    else:
+        \\        text = var_to_str(value)
+        \\    return text if text.length() <= 2000 else text.left(2000) + "..."
+        \\
+        \\func _value_type(value) -> String:
+        \\    if typeof(value) == TYPE_OBJECT:
+        \\        return value.get_class() if value != null and is_instance_valid(value) else "Nil"
+        \\    return type_string(typeof(value))
+        \\
+        \\func _is_number(value) -> bool:
+        \\    return typeof(value) == TYPE_INT or typeof(value) == TYPE_FLOAT
+        \\
+        \\# The expected text is tried three ways: as the value's own text
+        \\# (Vector2(3, 4), a node's path, null), as what print() shows (so a
+        \\# String needs no quotes), and parsed as a value, where numbers and
+        \\# the float types are compared approximately.
+        \\func _equal(actual, expected: String) -> bool:
+        \\    if _value_text(actual) == expected:
+        \\        return true
+        \\    if typeof(actual) == TYPE_OBJECT:
+        \\        return actual is Node and is_instance_valid(actual) and String(actual.name) == expected
+        \\    if str(actual) == expected:
+        \\        return true
+        \\    var want = str_to_var(expected)
+        \\    if _is_number(actual) and _is_number(want):
+        \\        return is_equal_approx(float(actual), float(want))
+        \\    if typeof(want) != typeof(actual):
+        \\        return false
+        \\    match typeof(actual):
+        \\        TYPE_VECTOR2, TYPE_VECTOR3, TYPE_VECTOR4, TYPE_COLOR, TYPE_RECT2, TYPE_QUATERNION, TYPE_TRANSFORM2D, TYPE_TRANSFORM3D, TYPE_BASIS, TYPE_PLANE, TYPE_AABB:
+        \\            return actual.is_equal_approx(want)
+        \\    return actual == want
+        \\
+        \\# null when the two cannot be ordered, which fails the expectation
+        \\# with the reason in the result.
+        \\func _holds(actual, op: String, expected: String):
+        \\    if op == "=":
+        \\        return _equal(actual, expected)
+        \\    if op == "!=":
+        \\        return not _equal(actual, expected)
+        \\    var want = str_to_var(expected)
+        \\    if not (_is_number(actual) and _is_number(want)):
+        \\        return null
+        \\    var a := float(actual)
+        \\    var b := float(want)
+        \\    match op:
+        \\        "<": return a < b
+        \\        "<=": return a <= b or is_equal_approx(a, b)
+        \\        ">": return a > b
+        \\        ">=": return a >= b or is_equal_approx(a, b)
+        \\    return null
+        \\
+        \\var _read_frame := 0
+        \\
+        \\func _read_due() -> void:
+        \\    if _read_frame == _frame:
+        \\        return
+        \\    _read_frame = _frame
+        \\    for read in READS:
+        \\        if read[3] != _frame:
+        \\            continue
+        \\        var out := {"i": read[0], "frame": _frame, "status": "ok"}
+        \\        var node := root.get_node_or_null(NodePath(read[1]))
+        \\        var first: String = read[2].get_slice(":", 0)
+        \\        if read[2] == "" and read[4] != "":
+        \\            out["value"] = "absent" if node == null else "present"
+        \\            out["type"] = "Nil" if node == null else node.get_class()
+        \\            out["pass"] = out["value"] == read[5]
+        \\        elif node == null:
+        \\            out["status"] = "no_node"
+        \\        elif "(" in read[2]:
+        \\            # A method call somewhere in the path: walked a part at a
+        \\            # time, since get_indexed reads properties only.
+        \\            var walked := _walk(node, read[2])
+        \\            if walked["status"] == "ok":
+        \\                _report_value(out, walked["value"], read)
+        \\            else:
+        \\                out["status"] = walked["status"]
+        \\                out["class"] = walked["class"]
+        \\                out["member"] = walked["member"]
+        \\        elif read[2] == "":
+        \\            out["class"] = node.get_class()
+        \\            var script = node.get_script()
+        \\            if script != null:
+        \\                out["script"] = script.resource_path
+        \\            var names := []
+        \\            for child in node.get_children():
+        \\                names.append(String(child.name))
+        \\            out["children"] = names
+        \\        elif not (first in node):
+        \\            out["status"] = "no_property"
+        \\            out["class"] = node.get_class()
+        \\        elif node.has_method(first) and typeof(node.get(first)) == TYPE_CALLABLE:
+        \\            # A method's name reads as a Callable, which is never what
+        \\            # was meant.
+        \\            out["status"] = "is_method"
+        \\            out["class"] = node.get_class()
+        \\        else:
+        \\            _report_value(out, node.get_indexed(NodePath(read[2])), read)
+        \\        print("godot-cli: read: ", JSON.stringify(out))
+        \\
+        \\func _report_value(out: Dictionary, value, read: Array) -> void:
+        \\    out["value"] = _value_text(value)
+        \\    out["type"] = _value_type(value)
+        \\    if read[4] != "":
+        \\        var holds = _holds(value, read[4], read[5])
+        \\        if holds == null:
+        \\            out["status"] = "not_comparable"
+        \\        else:
+        \\            out["pass"] = holds
+        \\
+        \\# How many arguments a call must give: 0 when the method can be
+        \\# called bare, -1 when the object has no such method.
+        \\func _required_arguments(object: Object, method: String) -> int:
+        \\    if not object.has_method(method):
+        \\        return -1
+        \\    for info in object.get_method_list():
+        \\        if info["name"] == method:
+        \\            return max(0, info["args"].size() - info["default_args"].size())
+        \\    return 0
+        \\
+        \\func _type_name(value) -> String:
+        \\    if typeof(value) == TYPE_OBJECT and value != null and is_instance_valid(value):
+        \\        return value.get_class()
+        \\    return type_string(typeof(value))
+        \\
+        \\# A read with a call in it, one part at a time: a part ending in ()
+        \\# calls a method with no arguments, any other is a property, on an
+        \\# object or on a value such as a Vector3 or a Basis.
+        \\func _walk(node: Node, path: String) -> Dictionary:
+        \\    var value = node
+        \\    for part in path.split(":"):
+        \\        var calls: bool = part.ends_with("()")
+        \\        var member: String = part.trim_suffix("()")
+        \\        var failed := {"status": "no_method" if calls else "no_property", "class": _type_name(value), "member": member}
+        \\        if not member.is_valid_identifier():
+        \\            return failed
+        \\        if typeof(value) == TYPE_OBJECT:
+        \\            if value == null or not is_instance_valid(value):
+        \\                return failed
+        \\            if calls:
+        \\                var required := _required_arguments(value, member)
+        \\                if required < 0:
+        \\                    return failed
+        \\                if required > 0:
+        \\                    failed["status"] = "needs_arguments"
+        \\                    return failed
+        \\                value = value.call(member)
+        \\            elif not (member in value):
+        \\                return failed
+        \\            elif value.has_method(member) and typeof(value.get(member)) == TYPE_CALLABLE:
+        \\                failed["status"] = "is_method"
+        \\                return failed
+        \\            else:
+        \\                value = value.get(member)
+        \\        elif typeof(value) == TYPE_DICTIONARY and not calls:
+        \\            if not value.has(member):
+        \\                return failed
+        \\            value = value[member]
+        \\        elif typeof(value) == TYPE_NIL:
+        \\            return failed
+        \\        else:
+        \\            var expression := Expression.new()
+        \\            if expression.parse("v." + member + ("()" if calls else ""), ["v"]) != OK:
+        \\                return failed
+        \\            var got = expression.execute([value], null, false)
+        \\            if expression.has_execute_failed():
+        \\                return failed
+        \\            value = got
+        \\    return {"status": "ok", "value": value}
         \\
         \\# macOS gives a new window keyboard focus before any script runs, and
         \\# no setting changed at run time takes it back, so a key typed into
@@ -856,6 +1299,51 @@ fn errorLines(allocator: std.mem.Allocator, io: std.Io, log_path: []const u8) Er
         }
     }
     return out.toOwnedSlice(allocator) catch return error.OutOfMemory;
+}
+
+/// Lines from the log that report a warning, each with the indented lines
+/// Godot prints after it, capped as the errors are.
+fn warningLines(allocator: std.mem.Allocator, io: std.Io, log_path: []const u8) Error![]const []const u8 {
+    const text = std.Io.Dir.cwd().readFileAlloc(io, log_path, allocator, .unlimited) catch return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var in_warning = false;
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const is_warning = isWarningLine(line);
+        const is_continuation = in_warning and line.len > 0 and (line[0] == ' ' or line[0] == '\t');
+        if (is_warning or is_continuation) {
+            if (out.items.len >= 60) break;
+            out.append(allocator, line) catch return error.OutOfMemory;
+            in_warning = true;
+        } else {
+            in_warning = false;
+        }
+    }
+    return out.toOwnedSlice(allocator) catch return error.OutOfMemory;
+}
+
+/// Whether a log line opens a warning: `WARNING:`, or a script's own
+/// `USER WARNING:` or `SCRIPT WARNING:`.
+pub fn isWarningLine(line: []const u8) bool {
+    return std.mem.startsWith(u8, line, "WARNING") or std.mem.startsWith(u8, line, "USER WARNING") or std.mem.startsWith(u8, line, "SCRIPT WARNING");
+}
+
+test "warnings are read from the log with the lines under them" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "godot.log", .data = "hello\nWARNING: res://main.tscn:6 - ext_resource, invalid UID\n   at: load (scene/resources/resource_format_text.cpp:488)\nfine\nERROR: deliberate\nUSER WARNING: mine\n" });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(io, &path_buf);
+    const log_path = try std.fs.path.join(arena, &.{ path_buf[0..dir_len], "godot.log" });
+    const lines = try warningLines(arena, io, log_path);
+    try std.testing.expectEqual(@as(usize, 3), lines.len);
+    try std.testing.expect(std.mem.startsWith(u8, lines[0], "WARNING: res://main.tscn:6"));
+    try std.testing.expectEqualStrings("USER WARNING: mine", lines[2]);
 }
 
 fn tail(allocator: std.mem.Allocator, text: []const u8, max_lines: usize) Error![]const u8 {

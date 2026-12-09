@@ -37,8 +37,8 @@ Through the MCP server there is no `project-root` argument. A server started wit
 3. A project catalog id is instanced (`scene instance add --catalog-id`), and a scene with no catalog entry by its path (`--scene res://...`); a `godot/...` builtin is a plain node (`scene node add --type`), never instanced.
 4. Presentation lives on nodes (`anchor_*`, `grow_*`, `theme_override_*`, `custom_minimum_size`), signals in `[connection]` sections (`scene connection add`), resources in `.tres` files (`resource new`). None of them in `_ready()`.
 5. Values are Godot Variant text: `Vector2(1, 2)`, `1.5`, `true`, and a string carries its own quotes, `"\"Paused\""`. A bare word is rejected before anything is written, and so is a field the op or recipe does not take (`id` is not `id_hint`); the failure names the fields it accepts.
-6. Move files with `project move`, never `mv`; a plain move leaves every `res://` reference stale. Repeat `--from` to move several into a `--to` folder ending in `/`, or pass a folder to move it whole.
-7. Validate after every edit, then run the game and read the frame and the log. A change with no scene in it, such as the input map, is checked the same way: `project input validate`, then `project run --press <action>@10..30` on a scene that reacts to it (`--scene res://...` when the project has no main scene yet), reading the log. `--press` sends the action itself, not a key or button, so the bindings are what `project input list` reports; a Button's shortcut never sees an action, so press its key with `--key enter@20`.
+6. Move files with `project move`, never `mv`; a plain move leaves every `res://` reference stale. It repoints scenes, resources, `project.godot` and the `preload`/`load` paths in scripts. Repeat `--from` to move several into a `--to` folder ending in `/`, or pass a folder to move it whole.
+7. Validate after every edit, then run the game and read the frame and the log. A change with no scene in it, such as the input map, is checked the same way: `project input validate`, then `project run --press <action>@10..30` on a scene that reacts to it (`--scene res://...` when the project has no main scene yet), reading the log. `--press` sends the action itself, not a key or button, so the bindings are what `project input list` reports; a Button's shortcut never sees an action, so press its key with `--key enter@20`. To check state, not a picture, add `--expect '<node>:<property>[@frame]=<value>'`: the run fails when the value is something else, and `--read <node>[:<property>]` returns what is there. A method with no arguments is called by writing its brackets (`:get_child_count()=2`), and `<node>=absent` asserts a node is gone. Both work with `--headless`.
 
 ## Workflow
 
@@ -47,10 +47,10 @@ Through the MCP server there is no `project-root` argument. A server started wit
 2. catalog list --project-root . --json               what exists to reuse
 3. edit: scene commands, or scene apply --intent      one write per change
 4. scene validate <scene> --project-root . --json     exit 1 on errors
-5. project run --project-root . --json               read data.frame and data.errors
+5. project run --project-root . --json               read data.frame and data.errors; --expect asserts a value
 ```
 
-After deleting, moving or renaming files by hand, `project validate --project-root . --json` lists every reference to a file that is no longer there, across `project.godot`, scenes, resources and scripts. `project run` finds only the ones the run happens to load.
+After deleting, moving or renaming files by hand, `project validate --project-root . --json` lists every reference to a file that is no longer there, across `project.godot`, scenes, resources and scripts. `project run` finds only the ones the run happens to load. It also runs `scene validate` on every scene, so one command answers for the whole project: what it finds inside a scene is in `scene_issues`, each with its file and line.
 
 ## Cheat sheet
 

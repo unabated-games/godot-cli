@@ -1,0 +1,1774 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "godot-cli test fixture"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "name": "Chain",
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "Link_000",
+   "translation": [
+    0,
+    0.0,
+    0.0
+   ],
+   "children": [
+    1
+   ]
+  },
+  {
+   "name": "Link_001",
+   "translation": [
+    0,
+    0.1,
+    0.01
+   ],
+   "children": [
+    2
+   ]
+  },
+  {
+   "name": "Link_002",
+   "translation": [
+    0,
+    0.2,
+    0.02
+   ],
+   "children": [
+    3
+   ]
+  },
+  {
+   "name": "Link_003",
+   "translation": [
+    0,
+    0.30000000000000004,
+    0.03
+   ],
+   "children": [
+    4
+   ]
+  },
+  {
+   "name": "Link_004",
+   "translation": [
+    0,
+    0.4,
+    0.04
+   ],
+   "children": [
+    5
+   ]
+  },
+  {
+   "name": "Link_005",
+   "translation": [
+    0,
+    0.5,
+    0.05
+   ],
+   "children": [
+    6
+   ]
+  },
+  {
+   "name": "Link_006",
+   "translation": [
+    0,
+    0.6000000000000001,
+    0.06
+   ],
+   "children": [
+    7
+   ]
+  },
+  {
+   "name": "Link_007",
+   "translation": [
+    0,
+    0.7000000000000001,
+    0.07
+   ],
+   "children": [
+    8
+   ]
+  },
+  {
+   "name": "Link_008",
+   "translation": [
+    0,
+    0.8,
+    0.08
+   ],
+   "children": [
+    9
+   ]
+  },
+  {
+   "name": "Link_009",
+   "translation": [
+    0,
+    0.9,
+    0.09
+   ],
+   "children": [
+    10
+   ]
+  },
+  {
+   "name": "Link_010",
+   "translation": [
+    0,
+    1.0,
+    0.1
+   ],
+   "children": [
+    11
+   ]
+  },
+  {
+   "name": "Link_011",
+   "translation": [
+    0,
+    1.1,
+    0.11
+   ],
+   "children": [
+    12
+   ]
+  },
+  {
+   "name": "Link_012",
+   "translation": [
+    0,
+    1.2000000000000002,
+    0.12
+   ],
+   "children": [
+    13
+   ]
+  },
+  {
+   "name": "Link_013",
+   "translation": [
+    0,
+    1.3,
+    0.13
+   ],
+   "children": [
+    14
+   ]
+  },
+  {
+   "name": "Link_014",
+   "translation": [
+    0,
+    1.4000000000000001,
+    0.14
+   ],
+   "children": [
+    15
+   ]
+  },
+  {
+   "name": "Link_015",
+   "translation": [
+    0,
+    1.5,
+    0.15
+   ],
+   "children": [
+    16
+   ]
+  },
+  {
+   "name": "Link_016",
+   "translation": [
+    0,
+    1.6,
+    0.16
+   ],
+   "children": [
+    17
+   ]
+  },
+  {
+   "name": "Link_017",
+   "translation": [
+    0,
+    1.7000000000000002,
+    0.17
+   ],
+   "children": [
+    18
+   ]
+  },
+  {
+   "name": "Link_018",
+   "translation": [
+    0,
+    1.8,
+    0.18
+   ],
+   "children": [
+    19
+   ]
+  },
+  {
+   "name": "Link_019",
+   "translation": [
+    0,
+    1.9000000000000001,
+    0.19
+   ],
+   "children": [
+    20
+   ]
+  },
+  {
+   "name": "Link_020",
+   "translation": [
+    0,
+    2.0,
+    0.2
+   ],
+   "children": [
+    21
+   ]
+  },
+  {
+   "name": "Link_021",
+   "translation": [
+    0,
+    2.1,
+    0.21
+   ],
+   "children": [
+    22
+   ]
+  },
+  {
+   "name": "Link_022",
+   "translation": [
+    0,
+    2.2,
+    0.22
+   ],
+   "children": [
+    23
+   ]
+  },
+  {
+   "name": "Link_023",
+   "translation": [
+    0,
+    2.3000000000000003,
+    0.23
+   ],
+   "children": [
+    24
+   ]
+  },
+  {
+   "name": "Link_024",
+   "translation": [
+    0,
+    2.4000000000000004,
+    0.24
+   ],
+   "children": [
+    25
+   ]
+  },
+  {
+   "name": "Link_025",
+   "translation": [
+    0,
+    2.5,
+    0.25
+   ],
+   "children": [
+    26
+   ]
+  },
+  {
+   "name": "Link_026",
+   "translation": [
+    0,
+    2.6,
+    0.26
+   ],
+   "children": [
+    27
+   ]
+  },
+  {
+   "name": "Link_027",
+   "translation": [
+    0,
+    2.7,
+    0.27
+   ],
+   "children": [
+    28
+   ]
+  },
+  {
+   "name": "Link_028",
+   "translation": [
+    0,
+    2.8000000000000003,
+    0.28
+   ],
+   "children": [
+    29
+   ]
+  },
+  {
+   "name": "Link_029",
+   "translation": [
+    0,
+    2.9000000000000004,
+    0.29
+   ],
+   "children": [
+    30
+   ]
+  },
+  {
+   "name": "Link_030",
+   "translation": [
+    0,
+    3.0,
+    0.3
+   ],
+   "children": [
+    31
+   ]
+  },
+  {
+   "name": "Link_031",
+   "translation": [
+    0,
+    3.1,
+    0.31
+   ],
+   "children": [
+    32
+   ]
+  },
+  {
+   "name": "Link_032",
+   "translation": [
+    0,
+    3.2,
+    0.32
+   ],
+   "children": [
+    33
+   ]
+  },
+  {
+   "name": "Link_033",
+   "translation": [
+    0,
+    3.3000000000000003,
+    0.33
+   ],
+   "children": [
+    34
+   ]
+  },
+  {
+   "name": "Link_034",
+   "translation": [
+    0,
+    3.4000000000000004,
+    0.34
+   ],
+   "children": [
+    35
+   ]
+  },
+  {
+   "name": "Link_035",
+   "translation": [
+    0,
+    3.5,
+    0.35000000000000003
+   ],
+   "children": [
+    36
+   ]
+  },
+  {
+   "name": "Link_036",
+   "translation": [
+    0,
+    3.6,
+    0.36
+   ],
+   "children": [
+    37
+   ]
+  },
+  {
+   "name": "Link_037",
+   "translation": [
+    0,
+    3.7,
+    0.37
+   ],
+   "children": [
+    38
+   ]
+  },
+  {
+   "name": "Link_038",
+   "translation": [
+    0,
+    3.8000000000000003,
+    0.38
+   ],
+   "children": [
+    39
+   ]
+  },
+  {
+   "name": "Link_039",
+   "translation": [
+    0,
+    3.9000000000000004,
+    0.39
+   ],
+   "children": [
+    40
+   ]
+  },
+  {
+   "name": "Link_040",
+   "translation": [
+    0,
+    4.0,
+    0.4
+   ],
+   "children": [
+    41
+   ]
+  },
+  {
+   "name": "Link_041",
+   "translation": [
+    0,
+    4.1000000000000005,
+    0.41000000000000003
+   ],
+   "children": [
+    42
+   ]
+  },
+  {
+   "name": "Link_042",
+   "translation": [
+    0,
+    4.2,
+    0.42
+   ],
+   "children": [
+    43
+   ]
+  },
+  {
+   "name": "Link_043",
+   "translation": [
+    0,
+    4.3,
+    0.43
+   ],
+   "children": [
+    44
+   ]
+  },
+  {
+   "name": "Link_044",
+   "translation": [
+    0,
+    4.4,
+    0.44
+   ],
+   "children": [
+    45
+   ]
+  },
+  {
+   "name": "Link_045",
+   "translation": [
+    0,
+    4.5,
+    0.45
+   ],
+   "children": [
+    46
+   ]
+  },
+  {
+   "name": "Link_046",
+   "translation": [
+    0,
+    4.6000000000000005,
+    0.46
+   ],
+   "children": [
+    47
+   ]
+  },
+  {
+   "name": "Link_047",
+   "translation": [
+    0,
+    4.7,
+    0.47000000000000003
+   ],
+   "children": [
+    48
+   ]
+  },
+  {
+   "name": "Link_048",
+   "translation": [
+    0,
+    4.800000000000001,
+    0.48
+   ],
+   "children": [
+    49
+   ]
+  },
+  {
+   "name": "Link_049",
+   "translation": [
+    0,
+    4.9,
+    0.49
+   ],
+   "children": [
+    50
+   ]
+  },
+  {
+   "name": "Link_050",
+   "translation": [
+    0,
+    5.0,
+    0.5
+   ],
+   "children": [
+    51
+   ]
+  },
+  {
+   "name": "Link_051",
+   "translation": [
+    0,
+    5.1000000000000005,
+    0.51
+   ],
+   "children": [
+    52
+   ]
+  },
+  {
+   "name": "Link_052",
+   "translation": [
+    0,
+    5.2,
+    0.52
+   ],
+   "children": [
+    53
+   ]
+  },
+  {
+   "name": "Link_053",
+   "translation": [
+    0,
+    5.300000000000001,
+    0.53
+   ],
+   "children": [
+    54
+   ]
+  },
+  {
+   "name": "Link_054",
+   "translation": [
+    0,
+    5.4,
+    0.54
+   ],
+   "children": [
+    55
+   ]
+  },
+  {
+   "name": "Link_055",
+   "translation": [
+    0,
+    5.5,
+    0.55
+   ],
+   "children": [
+    56
+   ]
+  },
+  {
+   "name": "Link_056",
+   "translation": [
+    0,
+    5.6000000000000005,
+    0.56
+   ],
+   "children": [
+    57
+   ]
+  },
+  {
+   "name": "Link_057",
+   "translation": [
+    0,
+    5.7,
+    0.5700000000000001
+   ],
+   "children": [
+    58
+   ]
+  },
+  {
+   "name": "Link_058",
+   "translation": [
+    0,
+    5.800000000000001,
+    0.58
+   ],
+   "children": [
+    59
+   ]
+  },
+  {
+   "name": "Link_059",
+   "translation": [
+    0,
+    5.9,
+    0.59
+   ],
+   "children": [
+    60
+   ]
+  },
+  {
+   "name": "Link_060",
+   "translation": [
+    0,
+    6.0,
+    0.6
+   ],
+   "children": [
+    61
+   ]
+  },
+  {
+   "name": "Link_061",
+   "translation": [
+    0,
+    6.1000000000000005,
+    0.61
+   ],
+   "children": [
+    62
+   ]
+  },
+  {
+   "name": "Link_062",
+   "translation": [
+    0,
+    6.2,
+    0.62
+   ],
+   "children": [
+    63
+   ]
+  },
+  {
+   "name": "Link_063",
+   "translation": [
+    0,
+    6.300000000000001,
+    0.63
+   ],
+   "children": [
+    64
+   ]
+  },
+  {
+   "name": "Link_064",
+   "translation": [
+    0,
+    6.4,
+    0.64
+   ],
+   "children": [
+    65
+   ]
+  },
+  {
+   "name": "Link_065",
+   "translation": [
+    0,
+    6.5,
+    0.65
+   ],
+   "children": [
+    66
+   ]
+  },
+  {
+   "name": "Link_066",
+   "translation": [
+    0,
+    6.6000000000000005,
+    0.66
+   ],
+   "children": [
+    67
+   ]
+  },
+  {
+   "name": "Link_067",
+   "translation": [
+    0,
+    6.7,
+    0.67
+   ],
+   "children": [
+    68
+   ]
+  },
+  {
+   "name": "Link_068",
+   "translation": [
+    0,
+    6.800000000000001,
+    0.68
+   ],
+   "children": [
+    69
+   ]
+  },
+  {
+   "name": "Link_069",
+   "translation": [
+    0,
+    6.9,
+    0.6900000000000001
+   ],
+   "children": [
+    70
+   ]
+  },
+  {
+   "name": "Link_070",
+   "translation": [
+    0,
+    7.0,
+    0.7000000000000001
+   ],
+   "children": [
+    71
+   ]
+  },
+  {
+   "name": "Link_071",
+   "translation": [
+    0,
+    7.1000000000000005,
+    0.71
+   ],
+   "children": [
+    72
+   ]
+  },
+  {
+   "name": "Link_072",
+   "translation": [
+    0,
+    7.2,
+    0.72
+   ],
+   "children": [
+    73
+   ]
+  },
+  {
+   "name": "Link_073",
+   "translation": [
+    0,
+    7.300000000000001,
+    0.73
+   ],
+   "children": [
+    74
+   ]
+  },
+  {
+   "name": "Link_074",
+   "translation": [
+    0,
+    7.4,
+    0.74
+   ],
+   "children": [
+    75
+   ]
+  },
+  {
+   "name": "Link_075",
+   "translation": [
+    0,
+    7.5,
+    0.75
+   ],
+   "children": [
+    76
+   ]
+  },
+  {
+   "name": "Link_076",
+   "translation": [
+    0,
+    7.6000000000000005,
+    0.76
+   ],
+   "children": [
+    77
+   ]
+  },
+  {
+   "name": "Link_077",
+   "translation": [
+    0,
+    7.7,
+    0.77
+   ],
+   "children": [
+    78
+   ]
+  },
+  {
+   "name": "Link_078",
+   "translation": [
+    0,
+    7.800000000000001,
+    0.78
+   ],
+   "children": [
+    79
+   ]
+  },
+  {
+   "name": "Link_079",
+   "translation": [
+    0,
+    7.9,
+    0.79
+   ],
+   "children": [
+    80
+   ]
+  },
+  {
+   "name": "Link_080",
+   "translation": [
+    0,
+    8.0,
+    0.8
+   ],
+   "children": [
+    81
+   ]
+  },
+  {
+   "name": "Link_081",
+   "translation": [
+    0,
+    8.1,
+    0.81
+   ],
+   "children": [
+    82
+   ]
+  },
+  {
+   "name": "Link_082",
+   "translation": [
+    0,
+    8.200000000000001,
+    0.8200000000000001
+   ],
+   "children": [
+    83
+   ]
+  },
+  {
+   "name": "Link_083",
+   "translation": [
+    0,
+    8.3,
+    0.8300000000000001
+   ],
+   "children": [
+    84
+   ]
+  },
+  {
+   "name": "Link_084",
+   "translation": [
+    0,
+    8.4,
+    0.84
+   ],
+   "children": [
+    85
+   ]
+  },
+  {
+   "name": "Link_085",
+   "translation": [
+    0,
+    8.5,
+    0.85
+   ],
+   "children": [
+    86
+   ]
+  },
+  {
+   "name": "Link_086",
+   "translation": [
+    0,
+    8.6,
+    0.86
+   ],
+   "children": [
+    87
+   ]
+  },
+  {
+   "name": "Link_087",
+   "translation": [
+    0,
+    8.700000000000001,
+    0.87
+   ],
+   "children": [
+    88
+   ]
+  },
+  {
+   "name": "Link_088",
+   "translation": [
+    0,
+    8.8,
+    0.88
+   ],
+   "children": [
+    89
+   ]
+  },
+  {
+   "name": "Link_089",
+   "translation": [
+    0,
+    8.9,
+    0.89
+   ],
+   "children": [
+    90
+   ]
+  },
+  {
+   "name": "Link_090",
+   "translation": [
+    0,
+    9.0,
+    0.9
+   ],
+   "children": [
+    91
+   ]
+  },
+  {
+   "name": "Link_091",
+   "translation": [
+    0,
+    9.1,
+    0.91
+   ],
+   "children": [
+    92
+   ]
+  },
+  {
+   "name": "Link_092",
+   "translation": [
+    0,
+    9.200000000000001,
+    0.92
+   ],
+   "children": [
+    93
+   ]
+  },
+  {
+   "name": "Link_093",
+   "translation": [
+    0,
+    9.3,
+    0.93
+   ],
+   "children": [
+    94
+   ]
+  },
+  {
+   "name": "Link_094",
+   "translation": [
+    0,
+    9.4,
+    0.9400000000000001
+   ],
+   "children": [
+    95
+   ]
+  },
+  {
+   "name": "Link_095",
+   "translation": [
+    0,
+    9.5,
+    0.9500000000000001
+   ],
+   "children": [
+    96
+   ]
+  },
+  {
+   "name": "Link_096",
+   "translation": [
+    0,
+    9.600000000000001,
+    0.96
+   ],
+   "children": [
+    97
+   ]
+  },
+  {
+   "name": "Link_097",
+   "translation": [
+    0,
+    9.700000000000001,
+    0.97
+   ],
+   "children": [
+    98
+   ]
+  },
+  {
+   "name": "Link_098",
+   "translation": [
+    0,
+    9.8,
+    0.98
+   ],
+   "children": [
+    99
+   ]
+  },
+  {
+   "name": "Link_099",
+   "translation": [
+    0,
+    9.9,
+    0.99
+   ],
+   "children": [
+    100
+   ]
+  },
+  {
+   "name": "Link_100",
+   "translation": [
+    0,
+    10.0,
+    1.0
+   ],
+   "children": [
+    101
+   ]
+  },
+  {
+   "name": "Link_101",
+   "translation": [
+    0,
+    10.100000000000001,
+    1.01
+   ],
+   "children": [
+    102
+   ]
+  },
+  {
+   "name": "Link_102",
+   "translation": [
+    0,
+    10.200000000000001,
+    1.02
+   ],
+   "children": [
+    103
+   ]
+  },
+  {
+   "name": "Link_103",
+   "translation": [
+    0,
+    10.3,
+    1.03
+   ],
+   "children": [
+    104
+   ]
+  },
+  {
+   "name": "Link_104",
+   "translation": [
+    0,
+    10.4,
+    1.04
+   ],
+   "children": [
+    105
+   ]
+  },
+  {
+   "name": "Link_105",
+   "translation": [
+    0,
+    10.5,
+    1.05
+   ],
+   "children": [
+    106
+   ]
+  },
+  {
+   "name": "Link_106",
+   "translation": [
+    0,
+    10.600000000000001,
+    1.06
+   ],
+   "children": [
+    107
+   ]
+  },
+  {
+   "name": "Link_107",
+   "translation": [
+    0,
+    10.700000000000001,
+    1.07
+   ],
+   "children": [
+    108
+   ]
+  },
+  {
+   "name": "Link_108",
+   "translation": [
+    0,
+    10.8,
+    1.08
+   ],
+   "children": [
+    109
+   ]
+  },
+  {
+   "name": "Link_109",
+   "translation": [
+    0,
+    10.9,
+    1.09
+   ],
+   "children": [
+    110
+   ]
+  },
+  {
+   "name": "Link_110",
+   "translation": [
+    0,
+    11.0,
+    1.1
+   ],
+   "children": [
+    111
+   ]
+  },
+  {
+   "name": "Link_111",
+   "translation": [
+    0,
+    11.100000000000001,
+    1.11
+   ],
+   "children": [
+    112
+   ]
+  },
+  {
+   "name": "Link_112",
+   "translation": [
+    0,
+    11.200000000000001,
+    1.12
+   ],
+   "children": [
+    113
+   ]
+  },
+  {
+   "name": "Link_113",
+   "translation": [
+    0,
+    11.3,
+    1.1300000000000001
+   ],
+   "children": [
+    114
+   ]
+  },
+  {
+   "name": "Link_114",
+   "translation": [
+    0,
+    11.4,
+    1.1400000000000001
+   ],
+   "children": [
+    115
+   ]
+  },
+  {
+   "name": "Link_115",
+   "translation": [
+    0,
+    11.5,
+    1.1500000000000001
+   ],
+   "children": [
+    116
+   ]
+  },
+  {
+   "name": "Link_116",
+   "translation": [
+    0,
+    11.600000000000001,
+    1.16
+   ],
+   "children": [
+    117
+   ]
+  },
+  {
+   "name": "Link_117",
+   "translation": [
+    0,
+    11.700000000000001,
+    1.17
+   ],
+   "children": [
+    118
+   ]
+  },
+  {
+   "name": "Link_118",
+   "translation": [
+    0,
+    11.8,
+    1.18
+   ],
+   "children": [
+    119
+   ]
+  },
+  {
+   "name": "Link_119",
+   "translation": [
+    0,
+    11.9,
+    1.19
+   ],
+   "children": [
+    120
+   ]
+  },
+  {
+   "name": "Link_120",
+   "translation": [
+    0,
+    12.0,
+    1.2
+   ],
+   "children": [
+    121
+   ]
+  },
+  {
+   "name": "Link_121",
+   "translation": [
+    0,
+    12.100000000000001,
+    1.21
+   ],
+   "children": [
+    122
+   ]
+  },
+  {
+   "name": "Link_122",
+   "translation": [
+    0,
+    12.200000000000001,
+    1.22
+   ],
+   "children": [
+    123
+   ]
+  },
+  {
+   "name": "Link_123",
+   "translation": [
+    0,
+    12.3,
+    1.23
+   ],
+   "children": [
+    124
+   ]
+  },
+  {
+   "name": "Link_124",
+   "translation": [
+    0,
+    12.4,
+    1.24
+   ],
+   "children": [
+    125
+   ]
+  },
+  {
+   "name": "Link_125",
+   "translation": [
+    0,
+    12.5,
+    1.25
+   ],
+   "children": [
+    126
+   ]
+  },
+  {
+   "name": "Link_126",
+   "translation": [
+    0,
+    12.600000000000001,
+    1.26
+   ],
+   "children": [
+    127
+   ]
+  },
+  {
+   "name": "Link_127",
+   "translation": [
+    0,
+    12.700000000000001,
+    1.27
+   ],
+   "children": [
+    128
+   ]
+  },
+  {
+   "name": "Link_128",
+   "translation": [
+    0,
+    12.8,
+    1.28
+   ],
+   "children": [
+    129
+   ]
+  },
+  {
+   "name": "Link_129",
+   "translation": [
+    0,
+    12.9,
+    1.29
+   ],
+   "children": [
+    130
+   ]
+  },
+  {
+   "name": "Link_130",
+   "translation": [
+    0,
+    13.0,
+    1.3
+   ],
+   "children": [
+    131
+   ]
+  },
+  {
+   "name": "Link_131",
+   "translation": [
+    0,
+    13.100000000000001,
+    1.31
+   ],
+   "children": [
+    132
+   ]
+  },
+  {
+   "name": "Link_132",
+   "translation": [
+    0,
+    13.200000000000001,
+    1.32
+   ],
+   "children": [
+    133
+   ]
+  },
+  {
+   "name": "Link_133",
+   "translation": [
+    0,
+    13.3,
+    1.33
+   ],
+   "children": [
+    134
+   ]
+  },
+  {
+   "name": "Link_134",
+   "translation": [
+    0,
+    13.4,
+    1.34
+   ],
+   "children": [
+    135
+   ]
+  },
+  {
+   "name": "Link_135",
+   "translation": [
+    0,
+    13.5,
+    1.35
+   ],
+   "children": [
+    136
+   ]
+  },
+  {
+   "name": "Link_136",
+   "translation": [
+    0,
+    13.600000000000001,
+    1.36
+   ],
+   "children": [
+    137
+   ]
+  },
+  {
+   "name": "Link_137",
+   "translation": [
+    0,
+    13.700000000000001,
+    1.37
+   ],
+   "children": [
+    138
+   ]
+  },
+  {
+   "name": "Link_138",
+   "translation": [
+    0,
+    13.8,
+    1.3800000000000001
+   ],
+   "children": [
+    139
+   ]
+  },
+  {
+   "name": "Link_139",
+   "translation": [
+    0,
+    13.9,
+    1.3900000000000001
+   ],
+   "children": [
+    140
+   ]
+  },
+  {
+   "name": "Link_140",
+   "translation": [
+    0,
+    14.0,
+    1.4000000000000001
+   ],
+   "children": [
+    141
+   ]
+  },
+  {
+   "name": "Link_141",
+   "translation": [
+    0,
+    14.100000000000001,
+    1.41
+   ],
+   "children": [
+    142
+   ]
+  },
+  {
+   "name": "Link_142",
+   "translation": [
+    0,
+    14.200000000000001,
+    1.42
+   ],
+   "children": [
+    143
+   ]
+  },
+  {
+   "name": "Link_143",
+   "translation": [
+    0,
+    14.3,
+    1.43
+   ],
+   "children": [
+    144
+   ]
+  },
+  {
+   "name": "Link_144",
+   "translation": [
+    0,
+    14.4,
+    1.44
+   ],
+   "children": [
+    145
+   ]
+  },
+  {
+   "name": "Link_145",
+   "translation": [
+    0,
+    14.5,
+    1.45
+   ],
+   "children": [
+    146
+   ]
+  },
+  {
+   "name": "Link_146",
+   "translation": [
+    0,
+    14.600000000000001,
+    1.46
+   ],
+   "children": [
+    147
+   ]
+  },
+  {
+   "name": "Link_147",
+   "translation": [
+    0,
+    14.700000000000001,
+    1.47
+   ],
+   "children": [
+    148
+   ]
+  },
+  {
+   "name": "Link_148",
+   "translation": [
+    0,
+    14.8,
+    1.48
+   ],
+   "children": [
+    149
+   ]
+  },
+  {
+   "name": "Link_149",
+   "translation": [
+    0,
+    14.9,
+    1.49
+   ],
+   "children": [
+    150
+   ]
+  },
+  {
+   "name": "Link_150",
+   "translation": [
+    0,
+    15.0,
+    1.5
+   ],
+   "children": [
+    151
+   ]
+  },
+  {
+   "name": "Link_151",
+   "translation": [
+    0,
+    15.100000000000001,
+    1.51
+   ],
+   "children": [
+    152
+   ]
+  },
+  {
+   "name": "Link_152",
+   "translation": [
+    0,
+    15.200000000000001,
+    1.52
+   ],
+   "children": [
+    153
+   ]
+  },
+  {
+   "name": "Link_153",
+   "translation": [
+    0,
+    15.3,
+    1.53
+   ],
+   "children": [
+    154
+   ]
+  },
+  {
+   "name": "Link_154",
+   "translation": [
+    0,
+    15.4,
+    1.54
+   ],
+   "children": [
+    155
+   ]
+  },
+  {
+   "name": "Link_155",
+   "translation": [
+    0,
+    15.5,
+    1.55
+   ],
+   "children": [
+    156
+   ]
+  },
+  {
+   "name": "Link_156",
+   "translation": [
+    0,
+    15.600000000000001,
+    1.56
+   ],
+   "children": [
+    157
+   ]
+  },
+  {
+   "name": "Link_157",
+   "translation": [
+    0,
+    15.700000000000001,
+    1.57
+   ],
+   "children": [
+    158
+   ]
+  },
+  {
+   "name": "Link_158",
+   "translation": [
+    0,
+    15.8,
+    1.58
+   ],
+   "children": [
+    159
+   ]
+  },
+  {
+   "name": "Link_159",
+   "translation": [
+    0,
+    15.9,
+    1.59
+   ]
+  }
+ ]
+}

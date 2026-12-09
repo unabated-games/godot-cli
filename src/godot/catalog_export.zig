@@ -338,8 +338,14 @@ test "render export markdown for fixture project" {
 test "export catalog writes markdown file" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
-    const output_path = "test_fixtures/project/.catalog_export_test.md";
-    defer std.Io.Dir.cwd().deleteFile(io, output_path) catch {};
+    // Not in the fixture project: other test steps copy that folder while
+    // this runs, and a file that comes and goes under them fails the copy.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(io, &dir_buf)];
+    const output_path = try std.fs.path.join(allocator, &.{ dir, "catalog_export_test.md" });
+    defer allocator.free(output_path);
 
     var result = try exportCatalog(
         allocator,

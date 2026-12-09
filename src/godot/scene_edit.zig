@@ -26,6 +26,13 @@ pub const AddNodeResult = struct {
     section_index: usize,
     path: []const u8,
     parent_attr: []const u8,
+    /// The parent is a node an instanced scene brought.
+    inside_instance: bool = false,
+    /// An instance on the way to the parent was marked editable.
+    marked_editable: bool = false,
+    /// The parent is under an instance whose scene was not read, so nothing
+    /// checked that it is there.
+    unchecked: bool = false,
 
     pub fn deinit(self: *const AddNodeResult, allocator: std.mem.Allocator) void {
         allocator.free(self.path);
@@ -92,6 +99,31 @@ pub const AddNodeOptions = struct {
     /// node becomes the last child, which is right for a new node and wrong
     /// for a restored one.
     index: ?usize = null,
+    /// Where the node goes when its parent is a node an instanced scene
+    /// brought, which this document's own node list cannot place.
+    placement: ?Placement = null,
+};
+
+/// A node whose parent came from an instanced scene. Godot writes such a
+/// node with its parent's path, the ids that lead to the parent when the
+/// parent has no section here, and its place among the parent's children
+/// (`SceneState::_parse_node`: "parent is from an instantiated scene").
+pub const Placement = struct {
+    parent_attr: []const u8,
+    /// `PackedInt32Array(...)`, as text.
+    parent_id_path: ?[]const u8 = null,
+    index: ?usize = null,
+    insert_at: usize,
+
+    /// The header fields after `parent`, in the order the editor writes them.
+    pub fn writeTo(self: Placement, allocator: std.mem.Allocator, header: *tag.Tag) std.mem.Allocator.Error!void {
+        if (self.parent_id_path) |ids| try header.setRawField(allocator, "parent_id_path", ids);
+        if (self.index) |index| {
+            var buffer: [24]u8 = undefined;
+            const text = std.fmt.bufPrint(&buffer, "{d}", .{index}) catch unreachable;
+            try header.setStringField(allocator, "index", text);
+        }
+    }
 };
 
 pub fn addNode(
@@ -114,6 +146,28 @@ pub fn addNodeWithOptions(
 ) Error!AddNodeResult {
     var list = try node_tree.collectNodes(allocator, doc);
     defer list.deinit(allocator);
+
+    if (options.placement) |placement| {
+        if (hasSiblingName(&list, parent_path, name)) return error.DuplicateNodeName;
+        const parent_attr = try allocator.dupe(u8, placement.parent_attr);
+        errdefer allocator.free(parent_attr);
+        var header = try makeNodeHeader(allocator, name, node_type, parent_attr);
+        errdefer header.deinit(allocator);
+        try placement.writeTo(allocator, &header);
+        if (options.unique_id) |id| try header.setUniqueIdField(allocator, id);
+        try document.insertSection(doc, allocator, placement.insert_at, .{
+            .line = 0,
+            .leading_blank_lines = 1,
+            .header = header,
+            .properties = .empty,
+        });
+        return .{
+            .section_index = placement.insert_at,
+            .path = try allocator.print("{s}/{s}", .{ parent_path, name }),
+            .parent_attr = parent_attr,
+            .inside_instance = true,
+        };
+    }
 
     const scene_root = try findSceneRoot(&list) orelse return error.NoSceneRoot;
     const parent = node_tree.findByPath(&list, parent_path) orelse return error.ParentNotFound;
